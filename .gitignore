@@ -47,3 +47,5 @@ Thumbs.db
 exports/
 temp/
 logs/
+
+.vercel
