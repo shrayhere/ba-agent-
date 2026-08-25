@@ -169,6 +169,68 @@ textarea::placeholder{color:var(--text-muted)}
 .auth-tab{flex:1;background:none;border:none;color:var(--text-secondary);font-size:1rem;font-weight:600;cursor:pointer;padding:8px;transition:var(--transition);border-radius:var(--radius-sm);}
 .auth-tab.active{background:var(--accent-soft);color:var(--accent);}
 
+/* ========== DEMO LOGIN CHIPS ========== */
+.demo-logins-container {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.demo-logins-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.demo-logins-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+.demo-btn-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.demo-login-chip {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  cursor: pointer;
+  text-align: left;
+  transition: var(--transition);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-family: var(--font-sans);
+}
+.demo-login-chip:hover {
+  background: var(--bg-card-hover);
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+.demo-login-chip:active {
+  transform: translateY(0);
+}
+.demo-role-badge {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.demo-role-badge.admin-badge {
+  color: var(--yellow);
+}
+.demo-cred-preview {
+  font-size: 0.68rem;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+.demo-login-chip:hover .demo-cred-preview {
+  color: var(--text-secondary);
+}
+
 /* ========== OUTPUT CONTENT ========== */
 .output-content{padding:24px;font-size:0.88rem;line-height:1.7;overflow-x:auto}
 .output-content h2{font-size:1.1rem;font-weight:700;color:var(--accent);margin:20px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px}

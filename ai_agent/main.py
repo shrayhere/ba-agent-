@@ -39,6 +39,28 @@ from ai_agent.rtm import rtm_engine
 # Create database tables
 models.Base.metadata.create_all(bind=database.engine)
 
+def _init_demo_users():
+    """Seed default demo accounts into DB if not present."""
+    db = database.SessionLocal()
+    try:
+        demo_accounts = [
+            ("analyst", "demo123"),
+            ("admin", "admin123")
+        ]
+        for username, password in demo_accounts:
+            existing = db.query(models.User).filter(models.User.username == username).first()
+            if not existing:
+                hashed = auth.get_password_hash(password)
+                db.add(models.User(username=username, hashed_password=hashed))
+        db.commit()
+    except Exception as e:
+        print(f"Demo user seeding warning: {e}")
+        db.rollback()
+    finally:
+        db.close()
+
+_init_demo_users()
+
 # ── App ──────────────────────────────────────────────────────────────
 app = FastAPI(
     title="BA Command Center API",

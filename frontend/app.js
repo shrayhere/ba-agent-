@@ -241,6 +241,11 @@
     });
     authForm.addEventListener('submit', handleAuth);
 
+    // Quick Demo Logins Autofill
+    $('btn-demo-user')?.addEventListener('click', () => autofillDemoCredentials('analyst', 'demo123', 'Standard Analyst'));
+    $('btn-demo-admin')?.addEventListener('click', () => autofillDemoCredentials('admin', 'admin123', 'Admin'));
+
+
     // Keyboard shortcuts
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCommandPalette(); }
@@ -512,11 +517,30 @@
     return h;
   }
 
+  function autofillDemoCredentials(username, password, roleName) {
+    authMode = 'login';
+    if (tabLogin && tabRegister) {
+      tabLogin.classList.add('active');
+      tabRegister.classList.remove('active');
+    }
+    if (btnAuthSubmit) btnAuthSubmit.textContent = 'Login';
+
+    const uInput = $('auth-username') || $('auth-user');
+    const pInput = $('auth-password') || $('auth-pass');
+    if (uInput) uInput.value = username;
+    if (pInput) pInput.value = password;
+
+    toast(`Autofilled ${roleName} credentials`, 'info');
+  }
+
   async function handleAuth(e) {
     e.preventDefault();
-    const u = $('auth-user').value.trim();
-    const p = $('auth-pass').value.trim();
+    const uInput = $('auth-username') || $('auth-user');
+    const pInput = $('auth-password') || $('auth-pass');
+    const u = uInput ? uInput.value.trim() : '';
+    const p = pInput ? pInput.value.trim() : '';
     if (!u || !p) { toast('Please enter username and password', 'error'); return; }
+
 
     const endpoint = authMode === 'login' ? '/login' : '/register';
     let body;
