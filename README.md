@@ -1,67 +1,63 @@
-# Business Analyst (BA) Command Center
+# BA Command Center
 
-An AI-powered BA Command Center web application featuring 5 specialized agents that assist with common Business Analyst tasks.
+Paste in messy client notes, a meeting transcript or a rough feature idea, and get back user stories, JIRA tickets, meeting minutes or a gap analysis. It figures out which one you need from the text itself.
 
-## Architecture
+Most of a BA's first drafts follow the same patterns, so I wanted a tool that does the boring first pass and leaves the thinking to the analyst.
 
-This project uses a separated frontend and backend architecture:
+**Live demo:** https://agentbyantigravity.vercel.app
+Log in with the **Standard** demo chip (`analyst` / `demo123`).
 
-1. **Frontend:** Vanilla HTML/CSS/JS with a modern, glassmorphism UI.
-2. **Backend:** FastAPI (Python) server handling routing and API requests.
-3. **AI Integration:** Anthropic Claude (claude-sonnet-4-6) via `anthropic` SDK.
-4. **File System:** Outputs are automatically saved as JSON and Markdown into categorized folders.
+The hosted demo doesn't have an API key, so it shows sample outputs. Run it locally with your own Anthropic key to get real output for your own text.
 
-## Features & Agents
+## What it can do
 
-- **Smart Routing (Orchestrator):** Automatically detects the intent of pasted text and routes it to the correct agent.
-- **Requirements Clarifier:** Extracts structured User Stories, Acceptance Criteria, Edge Cases, and Ambiguities from raw client notes.
-- **Meeting Prep:** Generates an agenda, questions, risks, and a checklist based on a topic and attendees.
-- **JIRA Ticket Drafter:** Converts a feature description into a complete JIRA ticket with story points, labels, and acceptance criteria.
-- **Gap Analysis:** Compares an As-Is document against a To-Be document to identify gaps, conflicts, and recommendations.
-- **Action Items Extractor:** Parses meeting transcripts/notes to extract decisions, action items, owners, and open questions.
+| Agent | You give it | You get |
+|---|---|---|
+| Auto-Detect | Anything | Routed to the right agent below |
+| Requirements Clarifier | Client notes | User stories, Gherkin acceptance criteria, open questions |
+| JIRA Ticket Drafter | A feature idea | Tickets with acceptance criteria, story points, labels, CSV export |
+| Gap Analysis | Current vs target process | Gaps ranked by severity, plus a rollout plan |
+| QA Test Cases | A feature or story | Happy-path, edge and negative test cases |
+| Meeting Prep | Topic and attendees | Agenda, questions to ask, risks |
+| Meeting Minutes | A transcript | Summary, decisions, next steps |
+| Action Items | Meeting notes | Tasks with owners and due dates |
+| Process Modeler | A workflow description | Swimlane steps and a Mermaid flowchart |
+| Business Case & ROI | A proposal | Cost-benefit summary and payback period |
+| Risk Log (RAID) | Project notes | Risks scored 1–9 with mitigations |
+| Glossary | Any domain text | Terms, acronyms and data entities |
 
-## Setup Instructions
+You can also upload `.txt`, `.md` or `.docx` files instead of pasting. Every result is saved to your history.
 
-### 1. Requirements
+## How it's built
 
-- Python 3.10+
-- Anthropic API Key
+- **Backend:** FastAPI, SQLAlchemy, JWT login with bcrypt-hashed passwords
+- **AI:** Anthropic Claude. Each agent has its own prompt and a fixed JSON output shape, so results come back consistent, and the parser copes with imperfect model responses.
+- **Frontend:** plain HTML, CSS and JavaScript
+- **Hosting:** Vercel. A Dockerfile and docker-compose file are included too.
 
-### 2. Environment Setup
-
-From the root project folder (`agent/`), install the required Python packages:
+## Run it locally
 
 ```bash
+git clone https://github.com/shrayhere/ba-agent-.git
+cd ba-agent-
+python -m venv venv
+venv\Scripts\activate          # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 3. API Key
-
-Edit the `.env` file in the root directory and add your Anthropic API Key:
+Add a `.env` file in the project folder:
 
 ```env
-ANTHROPIC_API_KEY=your_actual_key_here
+ANTHROPIC_API_KEY=your_key_here
 LLM_MODEL=claude-sonnet-4-6
-LLM_MAX_TOKENS=4096
+JWT_SECRET_KEY=any_long_random_text
 ```
 
-### 4. Running the Application
+Then run `uvicorn ai_agent.main:app --reload` and open http://localhost:8000. With Docker, `docker compose up` does the same.
 
-Start the FastAPI backend server (which also serves the frontend):
+## Next
 
-```bash
-uvicorn ai_agent.main:app --reload
-```
+- Live AI on the hosted demo, with a daily limit per user
+- Push tickets straight to JIRA instead of copying them
 
-The application will be available at: [http://localhost:8000](http://localhost:8000)
-
-## Output Folders
-
-When agents process input, they automatically generate a `.json` and `.md` file in the appropriate directory:
-- `Action_Items/`
-- `Gap_Analysis/`
-- `Jira_Tickets/`
-- `Meetings/`
-- `Requirements/`
-
-You can view these files directly via the "Files" button in the top navigation bar of the UI.
+Made by **Shaurya Gupta** · [LinkedIn](https://linkedin.com/in/shaurya-gupta-26533b397)
