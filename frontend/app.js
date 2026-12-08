@@ -1,1256 +1,1445 @@
-// ========== BA COMMAND CENTER — APP CONTROLLER (v3.0 Pro) ==========
+/* ==========================================================================
+   BA Command Center — Hero Animation, Theme, Workspace & History Controller
+   ========================================================================== */
 
 (function () {
   'use strict';
 
-  // ---- CONFIG & STATE ----
-  const API_BASE = window.location.origin.startsWith('http') ? `${window.location.origin}/api` : 'http://localhost:8000/api';
-  
-  const state = {
-    currentAgent: 'auto',
-    activeProject: 'alpha',
-    sessionsByAgent: {
-      'auto': null,
-      'requirements': null,
-      'jira': null,
-      'gap-analysis': null,
-      'test-cases': null,
-      'meeting-prep': null,
-      'minutes': null,
-      'action-items': null,
-      'process-model': null,
-      'business-case': null,
-      'risk-log': null,
-      'glossary': null
-    },
-    inputsByAgent: {
-      'auto': '',
-      'requirements': '',
-      'jira': '',
-      'gap-analysis': { as_is: '', to_be: '' },
-      'test-cases': '',
-      'meeting-prep': { text: '', topic: '', attendees: '' },
-      'minutes': '',
-      'action-items': '',
-      'process-model': '',
-      'business-case': '',
-      'risk-log': '',
-      'glossary': ''
-    },
-    history: JSON.parse(localStorage.getItem('ba_history') || '[]'),
-    stats: JSON.parse(localStorage.getItem('ba_stats') || '{"req":0,"tickets":0,"meetings":0,"actions":0,"gaps":0}'),
-    theme: localStorage.getItem('ba_theme') || 'dark',
-    isApiOnline: false,
-    token: localStorage.getItem('ba_token') || null,
-    apiKey: localStorage.getItem('ba_anthropic_key') || ''
+  const API_BASE = window.location.origin.startsWith('http')
+    ? `${window.location.origin}/api`
+    : 'http://localhost:8000/api';
+
+  const HERO_CONFIG = {
+    entranceMs: 2000,
+    sparkStartMs: 2400,
+    parallaxMaxX: 14,
+    parallaxMaxY: 10,
+    scrollClosePx: 46,
+    sparkWords: ['reqs', 'API', 'user', 'login', 'SSO', 'scope', 'role', 'export']
   };
 
-  // ---- DOM REFS ----
+  const DOC_TYPE_KEYS = Object.keys(AGENT_CONFIGS).filter(k => k !== 'auto');
+
   const $ = id => document.getElementById(id);
-  const mainInput = $('main-input');
-  const secondaryInput = $('secondary-input');
-  const secondaryWrapper = $('secondary-input-wrapper');
-  const meetingFields = $('meeting-fields');
-  const charCount = $('char-count');
-  const outputZone = $('output-zone');
-  const outputContent = $('output-content');
-  const processingOverlay = $('processing-overlay');
-  const skeletonZone = $('skeleton-zone');
-  const inputZone = $('input-zone');
-  const historyPanel = $('history-panel');
-  const filesPanel = $('files-panel');
-  const historyList = $('history-list');
-  const shortcutsModal = $('shortcuts-modal');
-  const keysModal = $('keys-modal');
-  const commandPaletteModal = $('command-palette-modal');
-  const rtmModal = $('rtm-modal');
-  const sidebar = $('sidebar');
-  const authOverlay = $('auth-overlay');
-  const authForm = $('auth-form');
-  const btnAuthSubmit = $('btn-auth-submit');
-  const tabLogin = $('tab-login');
-  const tabRegister = $('tab-register');
-  let authMode = 'login';
 
-  // ---- AGENT METADATA ----
-  const agentMeta = AGENT_CONFIGS || {};
+  const state = {
+    token: localStorage.getItem('ba_token') || null,
+    username: localStorage.getItem('ba_username') || '',
+    theme: null,
+    selectedType: 'auto',
+    detectedType: null,
+    attachedFile: null,
+    lastResult: null,
+    lastAgent: null,
+    isOnline: false,
+    apiKeyConfigured: false,
+    localHistory: JSON.parse(localStorage.getItem('ba_local_history') || '[]'),
+    serverHistory: [],
+    authMode: 'login',
+    detectTimer: null,
+    draftingTimer: null,
+    isGenerating: false
+  };
 
-  // ---- INIT ----
-  function init() {
-    applyTheme(state.theme);
-    
-    // Hash Routing on init
-    const initialHash = window.location.hash.replace('#', '');
-    const startingAgent = (initialHash && agentMeta[initialHash]) ? initialHash : 'auto';
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-    if (state.token) {
-      authOverlay.classList.add('hidden');
-      updateStats();
-      renderHistory();
-      checkApiStatus();
+  // =========================================================================
+  // 1. THEME (Light default, Spotlight dark mode, prefers-color-scheme)
+  // =========================================================================
+  function initTheme() {
+    const saved = localStorage.getItem('ba_theme');
+    if (saved === 'spotlight' || saved === 'light') {
+      applyTheme(saved, false);
     } else {
-      authOverlay.classList.remove('hidden');
-    }
-    
-    bindEvents();
-    selectAgent(startingAgent, true);
-    setInterval(checkApiStatus, 30000); // Check every 30s
-  }
-
-  // ---- EVENT BINDINGS ----
-  function bindEvents() {
-    // Hash navigation listener
-    window.addEventListener('hashchange', () => {
-      const hash = window.location.hash.replace('#', '');
-      if (hash && agentMeta[hash] && hash !== state.currentAgent) {
-        selectAgent(hash, true);
-      }
-    });
-
-    // Project selector
-    $('project-selector')?.addEventListener('change', (e) => {
-      state.activeProject = e.target.value;
-      toast(`Switched active project context`, 'info');
-    });
-
-    // Agent selection
-    document.querySelectorAll('.agent-card').forEach(btn => {
-      btn.addEventListener('click', () => selectAgent(btn.dataset.agent));
-    });
-
-    // Input tracking
-    mainInput.addEventListener('input', () => { 
-      charCount.textContent = mainInput.value.length; 
-      saveCurrentInputState();
-    });
-
-    if (secondaryInput) {
-      secondaryInput.addEventListener('input', saveCurrentInputState);
-    }
-    $('meeting-topic')?.addEventListener('input', saveCurrentInputState);
-    $('meeting-attendees')?.addEventListener('input', saveCurrentInputState);
-
-    // Process button
-    $('btn-process').addEventListener('click', processInput);
-
-    // Paste button
-    $('btn-paste').addEventListener('click', async () => {
-      try {
-        const text = await navigator.clipboard.readText();
-        mainInput.value = text;
-        charCount.textContent = text.length;
-        saveCurrentInputState();
-        toast('Pasted from clipboard', 'success');
-      } catch { toast('Clipboard access denied', 'error'); }
-    });
-
-    // File Upload
-    $('file-upload').addEventListener('change', handleFileUpload);
-
-    // Clear input
-    $('btn-clear').addEventListener('click', () => {
-      mainInput.value = '';
-      if (secondaryInput) secondaryInput.value = '';
-      if ($('meeting-topic')) $('meeting-topic').value = '';
-      if ($('meeting-attendees')) $('meeting-attendees').value = '';
-      charCount.textContent = '0';
-      saveCurrentInputState();
-      toast('Input cleared', 'info');
-    });
-
-    // UI Toggles & Modals
-    $('btn-history').addEventListener('click', () => { historyPanel.classList.toggle('hidden'); filesPanel.classList.add('hidden'); });
-    $('btn-close-history').addEventListener('click', () => historyPanel.classList.add('hidden'));
-    $('btn-clear-history').addEventListener('click', clearHistory);
-    
-    $('btn-files').addEventListener('click', () => { filesPanel.classList.toggle('hidden'); historyPanel.classList.add('hidden'); fetchSavedFiles(); });
-    $('btn-close-files').addEventListener('click', () => filesPanel.classList.add('hidden'));
-
-    // Command Palette Modal
-    $('btn-command-palette')?.addEventListener('click', openCommandPalette);
-    $('btn-close-command-palette')?.addEventListener('click', () => commandPaletteModal.classList.add('hidden'));
-    $('command-palette-input')?.addEventListener('input', handleCommandSearch);
-
-    // RTM Matrix Modal
-    $('btn-rtm')?.addEventListener('click', openRTMModal);
-    $('btn-close-rtm')?.addEventListener('click', () => rtmModal.classList.add('hidden'));
-    $('btn-lock-baseline')?.addEventListener('click', () => toast('Requirements baseline locked as v1.0 source of truth!', 'success'));
-    $('btn-export-rtm')?.addEventListener('click', exportRTMCSV);
-
-    // Keys Modal
-    $('btn-keys').addEventListener('click', openKeysModal);
-    $('btn-close-keys')?.addEventListener('click', () => keysModal.classList.add('hidden'));
-    $('btn-save-key')?.addEventListener('click', saveApiKey);
-    $('btn-test-key')?.addEventListener('click', testApiKey);
-
-    $('btn-close-shortcuts').addEventListener('click', () => shortcutsModal.classList.add('hidden'));
-    $('btn-sidebar-toggle').addEventListener('click', () => sidebar.classList.toggle('collapsed'));
-
-    // Theme Toggle
-    $('btn-theme').addEventListener('click', () => {
-      const newTheme = state.theme === 'dark' ? 'light' : 'dark';
-      applyTheme(newTheme);
-    });
-
-    $('btn-logout')?.addEventListener('click', () => {
-        handleUnauthorized();
-        toast('Logged out successfully', 'info');
-    });
-
-    // History Search
-    $('history-search-input').addEventListener('input', (e) => renderHistory(e.target.value));
-
-    // New input button
-    $('btn-new-input').addEventListener('click', resetToInput);
-
-    // Copy output
-    $('btn-copy-output').addEventListener('click', () => {
-      const text = outputContent.innerText;
-      navigator.clipboard.writeText(text).then(() => toast('Copied structured output to clipboard', 'success'));
-    });
-
-    // Export dropdown
-    $('btn-export').addEventListener('click', (e) => {
-      e.stopPropagation();
-      $('export-menu').classList.toggle('hidden');
-    });
-    document.addEventListener('click', () => $('export-menu').classList.add('hidden'));
-    document.querySelectorAll('.dropdown-item').forEach(item => {
-      item.addEventListener('click', () => exportOutput(item.dataset.format));
-    });
-    $('btn-export-all').addEventListener('click', exportAll);
-
-    // Quick Stats Cards - Click to Filter History
-    document.querySelectorAll('.stat-item').forEach(card => {
-      card.addEventListener('click', () => {
-        historyPanel.classList.remove('hidden');
-        filesPanel.classList.add('hidden');
-      });
-    });
-
-    // Auth Events
-    tabLogin.addEventListener('click', () => {
-      authMode = 'login';
-      tabLogin.classList.add('active'); tabRegister.classList.remove('active');
-      btnAuthSubmit.textContent = 'Login';
-    });
-    tabRegister.addEventListener('click', () => {
-      authMode = 'register';
-      tabRegister.classList.add('active'); tabLogin.classList.remove('active');
-      btnAuthSubmit.textContent = 'Register';
-    });
-    authForm.addEventListener('submit', handleAuth);
-
-    // Quick Demo Logins Autofill
-    $('btn-demo-user')?.addEventListener('click', () => autofillDemoCredentials('analyst', 'demo123', 'Standard Analyst'));
-    $('btn-demo-admin')?.addEventListener('click', () => autofillDemoCredentials('admin', 'admin123', 'Admin'));
-
-
-    // Keyboard shortcuts
-    document.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCommandPalette(); }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') processInput();
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') { e.preventDefault(); $('btn-history').click(); }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); $('btn-sidebar-toggle').click(); }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); $('btn-theme').click(); }
-      if (e.key === 'Escape') {
-        historyPanel.classList.add('hidden');
-        filesPanel.classList.add('hidden');
-        shortcutsModal.classList.add('hidden');
-        if (keysModal) keysModal.classList.add('hidden');
-        if (commandPaletteModal) commandPaletteModal.classList.add('hidden');
-        if (rtmModal) rtmModal.classList.add('hidden');
-        if (!outputZone.classList.contains('hidden')) resetToInput();
-      }
-    });
-  }
-
-  // ---- COMMAND PALETTE ----
-  function openCommandPalette() {
-    if (!commandPaletteModal) return;
-    commandPaletteModal.classList.remove('hidden');
-    const input = $('command-palette-input');
-    if (input) { input.value = ''; input.focus(); }
-    renderCommandResults('');
-  }
-
-  function handleCommandSearch(e) {
-    renderCommandResults(e.target.value);
-  }
-
-  function renderCommandResults(query) {
-    const results = $('command-results');
-    if (!results) return;
-
-    const q = query.toLowerCase().trim();
-
-    const items = Object.entries(agentMeta).map(([key, meta]) => ({
-      key,
-      title: meta.name,
-      subtitle: meta.subtitle,
-      chip: meta.chip,
-      action: () => {
-        selectAgent(key);
-        commandPaletteModal.classList.add('hidden');
-      }
-    }));
-
-    items.push({
-      key: 'rtm',
-      title: 'Open Requirements Traceability Matrix (RTM)',
-      subtitle: 'View live linked trace matrix across requirements, tickets, and tests',
-      chip: 'RTM',
-      action: () => { openRTMModal(); commandPaletteModal.classList.add('hidden'); }
-    });
-
-    items.push({
-      key: 'keys',
-      title: 'Manage API Keys',
-      subtitle: 'Configure Anthropic API key or switch to Mock Mode',
-      chip: 'API Keys',
-      action: () => { openKeysModal(); commandPaletteModal.classList.add('hidden'); }
-    });
-
-    const filtered = items.filter(i => i.title.toLowerCase().includes(q) || i.subtitle.toLowerCase().includes(q) || i.chip.toLowerCase().includes(q));
-
-    if (filtered.length === 0) {
-      results.innerHTML = '<div style="padding: 15px; color: var(--text-muted); text-align: center;">No matching commands or agents.</div>';
-      return;
+      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      applyTheme(prefersDark ? 'spotlight' : 'light', false);
     }
 
-    results.innerHTML = filtered.map((item, idx) => `
-      <div class="command-item" data-idx="${idx}" style="padding: 10px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.05);">
-        <div>
-          <strong style="color: var(--text-primary); font-size: 0.95rem;">${esc(item.title)}</strong>
-          <div style="font-size: 0.78rem; color: var(--text-secondary);">${esc(item.subtitle)}</div>
-        </div>
-        <span class="tag tag-blue">${esc(item.chip)}</span>
-      </div>
-    `).join('');
-
-    results.querySelectorAll('.command-item').forEach((el, idx) => {
-      el.addEventListener('click', () => filtered[idx].action());
+    $('btn-spotlight')?.addEventListener('click', () => {
+      const next = state.theme === 'spotlight' ? 'light' : 'spotlight';
+      applyTheme(next, true);
     });
   }
 
-  // ---- RTM MATRIX MODAL ----
-  async function openRTMModal() {
-    if (!rtmModal) return;
-    rtmModal.classList.remove('hidden');
-    const tbody = $('rtm-tbody');
-    if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;">Loading RTM data...</td></tr>';
-
-    try {
-      const res = await fetch(`${API_BASE}/rtm`, { headers: getHeaders() });
-      if (res.status === 401) return handleUnauthorized();
-      const rtmData = await res.json();
-
-      tbody.innerHTML = rtmData.map(r => `
-        <tr>
-          <td><strong style="color:var(--accent-color);">${esc(r.reqId)}</strong></td>
-          <td style="max-width:250px; font-size:0.82rem;">${esc(r.userStory)}</td>
-          <td><span class="tag tag-yellow">${esc(r.priority)}</span></td>
-          <td><span class="tag tag-blue">${esc(r.jiraTicket)}</span></td>
-          <td>${(r.testCases||[]).map(t => `<span class="tag tag-cyan">${esc(t)}</span>`).join(' ')}</td>
-          <td>${(r.risks||[]).map(rk => `<span class="tag tag-red">${esc(rk)}</span>`).join(' ')} ${(r.decisions||[]).map(d => `<span class="tag tag-green">${esc(d)}</span>`).join(' ')}</td>
-          <td><span class="tag ${r.status==='Approved Baseline'?'tag-green':'tag-purple'}">${esc(r.status)}</span></td>
-        </tr>
-      `).join('');
-    } catch {
-      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-danger);">Failed to load RTM data</td></tr>';
-    }
-  }
-
-  function exportRTMCSV() {
-    const csvContent = 'Req ID,User Story,Priority,JIRA Ticket,Test Cases,Risks/Decisions,Status\n' +
-      'REQ-001,"As a customer, I want real-time order tracking","Must Have",JIRA-101,"TC-001, TC-002","RISK-01, DEC-001","Approved Baseline"\n' +
-      'REQ-002,"As an admin, I want SMS dispatch rules","Should Have",JIRA-102,"TC-003","RISK-02, DEC-002","In Development"\n' +
-      'REQ-003,"As a finance manager, I want ROI dashboard reports","Could Have",JIRA-103,"TC-004","DEC-003","Draft"';
-    downloadFile(csvContent, `Requirements_Traceability_Matrix_${Date.now()}.csv`, 'text/csv');
-    toast('RTM Matrix exported to CSV', 'success');
-  }
-
-  // ---- THEME ----
-  function applyTheme(theme) {
+  function applyTheme(theme, persist) {
     state.theme = theme;
-    localStorage.setItem('ba_theme', theme);
-    document.body.setAttribute('data-theme', theme);
-    const sun = document.querySelector('.icon-sun');
-    const moon = document.querySelector('.icon-moon');
-    if (theme === 'dark') {
-      sun?.classList.remove('hidden'); moon?.classList.add('hidden');
+    if (theme === 'spotlight') {
+      document.documentElement.setAttribute('data-theme', 'spotlight');
     } else {
-      sun?.classList.add('hidden'); moon?.classList.remove('hidden');
+      document.documentElement.removeAttribute('data-theme');
+    }
+    if (persist) {
+      localStorage.setItem('ba_theme', theme);
+    }
+    const btn = $('btn-spotlight');
+    if (btn) {
+      btn.setAttribute('aria-pressed', theme === 'spotlight' ? 'true' : 'false');
     }
   }
 
-  // ---- AGENT SELECTION ----
-  function selectAgent(agent, skipHashChange = false) {
-    if (!agentMeta[agent]) agent = 'auto';
+  // =========================================================================
+  // 2. HERO ("Human meets Machine": parallax, scroll, replay, spark canvas)
+  // =========================================================================
+  const heroController = (() => {
+    const hero = $('hero');
+    const canvas = $('spark-canvas');
+    const ctx = canvas ? canvas.getContext('2d') : null;
+    const parallaxHuman = $('hand-parallax-human');
+    const parallaxRobot = $('hand-parallax-robot');
+    const scrollHuman = $('hand-scroll-human');
+    const scrollRobot = $('hand-scroll-robot');
+    const haloWrap = $('hero-halo-wrap');
+    const tipHuman = $('tip-human');
+    const tipRobot = $('tip-robot');
 
-    saveCurrentInputState();
-    state.currentAgent = agent;
+    let rafId = null;
+    let isHeroVisible = true;
+    let introStartedAt = performance.now();
+    let lastSpawnAt = 0;
+    let targetPx = 0;
+    let targetPy = 0;
+    let currentPx = 0;
+    let currentPy = 0;
+    let particles = [];
+    let canvasWidth = 0;
+    let canvasHeight = 0;
 
-    if (!skipHashChange) {
-      window.location.hash = agent;
-    }
-
-    document.querySelectorAll('.agent-card').forEach(btn => {
-      if (btn.dataset.agent === agent) btn.classList.add('active');
-      else btn.classList.remove('active');
-    });
-
-    const meta = agentMeta[agent];
-    $('ws-title').textContent = meta.name;
-    $('ws-subtitle').textContent = meta.subtitle;
-    $('mode-chip').querySelector('span').textContent = meta.chip;
-
-    if (meta.isDualInput) {
-      secondaryWrapper?.classList.remove('hidden');
-      meetingFields?.classList.add('hidden');
-      mainInput.placeholder = meta.placeholderAsIs;
-      if (secondaryInput) secondaryInput.placeholder = meta.placeholderToBe;
-    } else if (meta.isMeetingInput) {
-      secondaryWrapper?.classList.add('hidden');
-      meetingFields?.classList.remove('hidden');
-      mainInput.placeholder = meta.placeholder;
-    } else {
-      secondaryWrapper?.classList.add('hidden');
-      meetingFields?.classList.add('hidden');
-      mainInput.placeholder = meta.placeholder;
-    }
-
-    restoreInputState(agent);
-
-    if (state.sessionsByAgent[agent]) {
-      renderOutput(state.sessionsByAgent[agent].result, agent);
-    } else {
-      inputZone.classList.remove('hidden');
-      outputZone.classList.add('hidden');
-    }
-  }
-
-  function saveCurrentInputState() {
-    const cur = state.currentAgent;
-    if (agentMeta[cur]?.isDualInput) {
-      state.inputsByAgent[cur] = {
-        as_is: mainInput.value,
-        to_be: secondaryInput ? secondaryInput.value : ''
+    function installImageFallbacks() {
+      const setupFallback = (imgId, side) => {
+        const img = $(imgId);
+        if (!img) return;
+        img.addEventListener('error', () => {
+          // TODO: replace SVG fallback with transparent PNGs in frontend/assets/
+          const svgNS = 'http://www.w3.org/2000/svg';
+          const svg = document.createElementNS(svgNS, 'svg');
+          svg.setAttribute('viewBox', '0 0 420 160');
+          svg.setAttribute('class', 'hand-img');
+          svg.setAttribute('aria-hidden', 'true');
+          const path = document.createElementNS(svgNS, 'path');
+          if (side === 'human') {
+            path.setAttribute('d', 'M0,96 C90,82 180,58 258,54 L396,62 C412,64 414,80 396,84 L298,86 C322,102 332,126 312,138 C294,148 268,128 244,116 C224,132 194,136 160,124 L0,136 Z');
+            path.setAttribute('fill', '#e0b394');
+          } else {
+            path.setAttribute('d', 'M420,96 C330,82 240,58 162,54 L24,62 C8,64 6,80 24,84 L122,86 C98,102 88,126 108,138 C126,148 152,128 176,116 C196,132 226,136 260,124 L420,136 Z');
+            path.setAttribute('fill', '#b7c0ca');
+          }
+          svg.appendChild(path);
+          img.replaceWith(svg);
+        }, { once: true });
       };
-    } else if (agentMeta[cur]?.isMeetingInput) {
-      state.inputsByAgent[cur] = {
-        text: mainInput.value,
-        topic: $('meeting-topic') ? $('meeting-topic').value : '',
-        attendees: $('meeting-attendees') ? $('meeting-attendees').value : ''
+      setupFallback('img-hand-human', 'human');
+      setupFallback('img-hand-robot', 'robot');
+    }
+
+    function resizeCanvas() {
+      if (!hero || !canvas || !ctx) return;
+      const rect = hero.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvasWidth = rect.width;
+      canvasHeight = rect.height;
+      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function getTipCoords() {
+      if (!hero || !tipHuman || !tipRobot) return null;
+      const heroRect = hero.getBoundingClientRect();
+      const hRect = tipHuman.getBoundingClientRect();
+      const rRect = tipRobot.getBoundingClientRect();
+      return {
+        x1: hRect.left - heroRect.left + hRect.width / 2,
+        y1: hRect.top - heroRect.top + hRect.height / 2,
+        x2: rRect.left - heroRect.left + rRect.width / 2,
+        y2: rRect.top - heroRect.top + rRect.height / 2
       };
-    } else {
-      state.inputsByAgent[cur] = mainInput.value;
-    }
-  }
-
-  function restoreInputState(agent) {
-    const saved = state.inputsByAgent[agent];
-    if (!saved) {
-      mainInput.value = '';
-      if (secondaryInput) secondaryInput.value = '';
-      if ($('meeting-topic')) $('meeting-topic').value = '';
-      if ($('meeting-attendees')) $('meeting-attendees').value = '';
-      charCount.textContent = '0';
-      return;
     }
 
-    if (typeof saved === 'object') {
-      if (saved.as_is !== undefined) {
-        mainInput.value = saved.as_is || '';
-        if (secondaryInput) secondaryInput.value = saved.to_be || '';
-      } else {
-        mainInput.value = saved.text || '';
-        if ($('meeting-topic')) $('meeting-topic').value = saved.topic || '';
-        if ($('meeting-attendees')) $('meeting-attendees').value = saved.attendees || '';
+    function spawnParticle(now) {
+      const word = HERO_CONFIG.sparkWords[Math.floor(Math.random() * HERO_CONFIG.sparkWords.length)];
+      particles.push({
+        word,
+        bornAt: now,
+        duration: 1800 + Math.random() * 650,
+        arcLift: -28 - Math.random() * 34,
+        jitterY: (Math.random() - 0.5) * 14,
+        size: 11 + Math.random() * 2
+      });
+    }
+
+    function getAccentRgb() {
+      return state.theme === 'spotlight' ? '154, 140, 255' : '111, 92, 240';
+    }
+
+    function getInkRgb() {
+      return state.theme === 'spotlight' ? '242, 244, 248' : '18, 21, 27';
+    }
+
+    function updateScrollEffects() {
+      if (!hero || reducedMotion.matches) return;
+      const rect = hero.getBoundingClientRect();
+      const progress = Math.min(1, Math.max(0, -rect.top / Math.max(1, rect.height * 0.75)));
+      const shift = (progress * HERO_CONFIG.scrollClosePx).toFixed(2);
+      if (scrollHuman) scrollHuman.style.setProperty('--scroll-x', `${shift}px`);
+      if (scrollRobot) scrollRobot.style.setProperty('--scroll-x', `${-shift}px`);
+      if (haloWrap) haloWrap.style.setProperty('--halo-scroll-scale', (1 + progress * 0.22).toFixed(3));
+    }
+
+    function tick(now) {
+      if (!isHeroVisible || document.hidden || reducedMotion.matches) {
+        rafId = null;
+        return;
       }
-    } else {
-      mainInput.value = saved || '';
-    }
-    charCount.textContent = mainInput.value.length;
-  }
 
-  function resetToInput() {
-    inputZone.classList.remove('hidden');
-    outputZone.classList.add('hidden');
-  }
-
-  // ---- API KEY MANAGEMENT ----
-  function openKeysModal() {
-    if (!keysModal) return;
-    keysModal.classList.remove('hidden');
-    const input = $('api-key-input');
-    const tag = $('keys-status-tag');
-    if (input) input.value = state.apiKey;
-    if (tag) {
-      if (state.apiKey) {
-        tag.textContent = 'Live Key Set';
-        tag.className = 'tag tag-green';
-      } else {
-        tag.textContent = 'Mock Mode Active';
-        tag.className = 'tag tag-yellow';
+      // Smooth mouse parallax interpolation
+      currentPx += (targetPx - currentPx) * 0.1;
+      currentPy += (targetPy - currentPy) * 0.1;
+      if (parallaxHuman) {
+        parallaxHuman.style.setProperty('--px', `${currentPx.toFixed(2)}px`);
+        parallaxHuman.style.setProperty('--py', `${currentPy.toFixed(2)}px`);
       }
+      if (parallaxRobot) {
+        parallaxRobot.style.setProperty('--px', `${(-currentPx * 0.85).toFixed(2)}px`);
+        parallaxRobot.style.setProperty('--py', `${(currentPy * 0.85).toFixed(2)}px`);
+      }
+
+      // Spark canvas rendering after 2.4s delay
+      if (ctx && canvas) {
+        ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+        const elapsed = now - introStartedAt;
+        if (elapsed >= HERO_CONFIG.sparkStartMs) {
+          const tips = getTipCoords();
+          if (tips) {
+            const accent = getAccentRgb();
+            const ink = getInkRgb();
+
+            // Soft pulsing radial glow between the fingertips
+            const midX = (tips.x1 + tips.x2) / 2;
+            const midY = (tips.y1 + tips.y2) / 2;
+            const pulse = 0.55 + 0.45 * Math.sin(now * 0.0036);
+            const glowRadius = 38 + pulse * 18;
+            const grad = ctx.createRadialGradient(midX, midY, 2, midX, midY, glowRadius);
+            grad.addColorStop(0, `rgba(${accent}, ${(0.34 * pulse).toFixed(3)})`);
+            grad.addColorStop(0.5, `rgba(${accent}, ${(0.12 * pulse).toFixed(3)})`);
+            grad.addColorStop(1, `rgba(${accent}, 0)`);
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(midX, midY, glowRadius, 0, Math.PI * 2);
+            ctx.fill();
+
+            if (now - lastSpawnAt >= 360) {
+              spawnParticle(now);
+              lastSpawnAt = now;
+            }
+
+            const cx = midX;
+            const cy = midY;
+            particles = particles.filter(p => now - p.bornAt < p.duration);
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            for (const p of particles) {
+              const t = Math.min(1, (now - p.bornAt) / p.duration);
+              const inv = 1 - t;
+              const ctrlY = cy + p.arcLift + p.jitterY;
+              const x = inv * inv * tips.x1 + 2 * inv * t * cx + t * t * tips.x2;
+              const y = inv * inv * tips.y1 + 2 * inv * t * ctrlY + t * t * tips.y2;
+
+              const fadeIn = Math.min(1, t / 0.14);
+              const fadeOut = t > 0.84 ? Math.max(0, (1 - t) / 0.16) : 1;
+              const alpha = fadeIn * fadeOut;
+
+              if (t < 0.5) {
+                const wordAlpha = alpha * (1 - Math.max(0, (t - 0.34) / 0.16));
+                ctx.font = `500 ${p.size.toFixed(1)}px Inter, sans-serif`;
+                ctx.fillStyle = `rgba(${ink}, ${(wordAlpha * 0.78).toFixed(3)})`;
+                ctx.fillText(p.word, x, y);
+              } else {
+                const dotScale = Math.min(1, (t - 0.5) / 0.12);
+                const radius = 2.6 + dotScale * 1.4;
+                ctx.shadowColor = `rgba(${accent}, 0.85)`;
+                ctx.shadowBlur = 10;
+                ctx.fillStyle = `rgba(${accent}, ${(alpha * 0.95).toFixed(3)})`;
+                ctx.beginPath();
+                ctx.arc(x, y, radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+              }
+            }
+          }
+        }
+      }
+
+      rafId = requestAnimationFrame(tick);
     }
-  }
 
-  function saveApiKey() {
-    const val = $('api-key-input').value.trim();
-    state.apiKey = val;
-    localStorage.setItem('ba_anthropic_key', val);
-    toast(val ? 'Anthropic API key saved' : 'Switched to Mock Mode', 'success');
-    keysModal.classList.add('hidden');
-  }
+    function startLoop() {
+      if (reducedMotion.matches || rafId !== null || !isHeroVisible || document.hidden) return;
+      rafId = requestAnimationFrame(tick);
+    }
 
-  function testApiKey() {
-    toast(state.apiKey ? 'API Key is valid' : 'Running in built-in Mock Mode', 'info');
-  }
+    function replayIntro() {
+      if (!hero) return;
+      particles = [];
+      lastSpawnAt = 0;
+      introStartedAt = performance.now();
+      if (ctx) ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+      if (reducedMotion.matches) return;
+      hero.classList.remove('is-animated');
+      void hero.offsetWidth;
+      hero.classList.add('is-animated');
+      startLoop();
+    }
 
-  // ---- AUTH & HEADERS ----
-  function getHeaders() {
-    const h = { 'Content-Type': 'application/json' };
+    function init() {
+      installImageFallbacks();
+      resizeCanvas();
+
+      window.addEventListener('resize', resizeCanvas, { passive: true });
+      window.addEventListener('scroll', updateScrollEffects, { passive: true });
+
+      if (hero) {
+        hero.addEventListener('pointermove', e => {
+          if (reducedMotion.matches) return;
+          const rect = hero.getBoundingClientRect();
+          const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+          const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+          targetPx = nx * HERO_CONFIG.parallaxMaxX;
+          targetPy = ny * HERO_CONFIG.parallaxMaxY;
+        }, { passive: true });
+
+        hero.addEventListener('pointerleave', () => {
+          targetPx = 0;
+          targetPy = 0;
+        });
+
+        const io = new IntersectionObserver(entries => {
+          isHeroVisible = entries[0]?.isIntersecting ?? true;
+          if (isHeroVisible) startLoop();
+        }, { threshold: 0.02 });
+        io.observe(hero);
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && isHeroVisible) startLoop();
+      });
+
+      $('btn-replay-intro')?.addEventListener('click', replayIntro);
+      $('btn-start-analysing')?.addEventListener('click', () => {
+        const target = state.token ? $('workspace') : $('auth-section');
+        target?.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+        if (state.token) {
+          setTimeout(() => $('main-input')?.focus({ preventScroll: true }), 350);
+        } else {
+          setTimeout(() => $('auth-username')?.focus({ preventScroll: true }), 350);
+        }
+      });
+
+      updateScrollEffects();
+      startLoop();
+    }
+
+    return { init, replayIntro };
+  })();
+
+  // =========================================================================
+  // 3. AUTHENTICATION & SESSION HANDLING
+  // =========================================================================
+  function getHeaders(isJson = true) {
+    const h = {};
+    if (isJson) h['Content-Type'] = 'application/json';
     if (state.token) h['Authorization'] = `Bearer ${state.token}`;
-    if (state.apiKey) h['X-Anthropic-Api-Key'] = state.apiKey;
     return h;
   }
 
-  function autofillDemoCredentials(username, password, roleName) {
-    authMode = 'login';
-    if (tabLogin && tabRegister) {
-      tabLogin.classList.add('active');
-      tabRegister.classList.remove('active');
-    }
-    if (btnAuthSubmit) btnAuthSubmit.textContent = 'Login';
+  function updateAuthUI() {
+    const loggedIn = Boolean(state.token);
+    $('auth-section')?.classList.toggle('hidden', loggedIn);
+    $('workspace')?.classList.toggle('hidden', !loggedIn);
+    $('nav-history')?.classList.toggle('hidden', !loggedIn);
 
-    const uInput = $('auth-username') || $('auth-user');
-    const pInput = $('auth-password') || $('auth-pass');
-    if (uInput) uInput.value = username;
-    if (pInput) pInput.value = password;
-
-    toast(`Autofilled ${roleName} credentials`, 'info');
-  }
-
-  async function handleAuth(e) {
-    e.preventDefault();
-    const uInput = $('auth-username') || $('auth-user');
-    const pInput = $('auth-password') || $('auth-pass');
-    const u = uInput ? uInput.value.trim() : '';
-    const p = pInput ? pInput.value.trim() : '';
-    if (!u || !p) { toast('Please enter username and password', 'error'); return; }
-
-
-    const endpoint = authMode === 'login' ? '/login' : '/register';
-    let body;
-    if (authMode === 'login') {
-      const formData = new URLSearchParams();
-      formData.append('username', u);
-      formData.append('password', p);
-      body = formData;
-    } else {
-      body = JSON.stringify({ username: u, password: p });
-    }
-
-    try {
-      const headers = authMode === 'login' ? { 'Content-Type': 'application/x-www-form-urlencoded' } : { 'Content-Type': 'application/json' };
-      const res = await fetch(`${API_BASE}${endpoint}`, { method: 'POST', headers, body });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Auth failed');
-
-      if (authMode === 'login') {
-        state.token = data.access_token;
-        localStorage.setItem('ba_token', state.token);
-        authOverlay.classList.add('hidden');
-        toast('Logged in successfully', 'success');
-        checkApiStatus();
-      } else {
-        toast('Account created! Logging in...', 'success');
-        authMode = 'login';
-        handleAuth(e);
-      }
-    } catch (err) {
-      toast(err.message, 'error');
+    const navAuthBtn = $('nav-auth-btn');
+    if (navAuthBtn) {
+      navAuthBtn.textContent = loggedIn ? `Sign out (${state.username || 'user'})` : 'Sign in';
     }
   }
 
-  function handleUnauthorized() {
+  function handleUnauthorized(friendlyMsg) {
     state.token = null;
+    state.username = '';
     localStorage.removeItem('ba_token');
-    authOverlay.classList.remove('hidden');
-  }
-
-  async function checkApiStatus() {
-    try {
-      const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(3000) });
-      state.isApiOnline = res.ok;
-      updateApiStatusUI();
-    } catch {
-      state.isApiOnline = false;
-      updateApiStatusUI();
+    localStorage.removeItem('ba_username');
+    updateAuthUI();
+    if (friendlyMsg) {
+      const errBox = $('auth-error');
+      if (errBox) {
+        errBox.textContent = friendlyMsg;
+        errBox.classList.remove('hidden');
+      }
+      toast(friendlyMsg, 'error');
+      $('auth-section')?.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth' });
     }
   }
 
-  function updateApiStatusUI() {
-    const status = $('api-status');
-    if (!status) return;
-    const dot = status.querySelector('.status-dot');
-    const text = status.querySelector('span');
-    dot.className = `status-dot ${state.isApiOnline ? 'status-online' : 'status-offline'}`;
-    text.textContent = state.isApiOnline ? 'Backend Online' : 'Backend Offline';
+  async function verifySession() {
+    if (!state.token) {
+      updateAuthUI();
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/me`, { headers: getHeaders(false) });
+      if (res.status === 401) {
+        handleUnauthorized('Your session expired. Please sign in again.');
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        state.username = data.username || state.username;
+        localStorage.setItem('ba_username', state.username);
+        updateAuthUI();
+        refreshHistory();
+      }
+    } catch {
+      updateAuthUI();
+    }
   }
 
-  async function handleFileUpload(e) {
-    const file = e.target.files[0];
+  function initAuth() {
+    const tabLogin = $('tab-login');
+    const tabRegister = $('tab-register');
+    const submitBtn = $('btn-auth-submit');
+    const errBox = $('auth-error');
+
+    const setMode = mode => {
+      state.authMode = mode;
+      tabLogin?.classList.toggle('active', mode === 'login');
+      tabRegister?.classList.toggle('active', mode === 'register');
+      tabLogin?.setAttribute('aria-selected', mode === 'login' ? 'true' : 'false');
+      tabRegister?.setAttribute('aria-selected', mode === 'register' ? 'true' : 'false');
+      if (submitBtn) submitBtn.textContent = mode === 'login' ? 'Sign in' : 'Create account';
+      errBox?.classList.add('hidden');
+    };
+
+    tabLogin?.addEventListener('click', () => setMode('login'));
+    tabRegister?.addEventListener('click', () => setMode('register'));
+
+    $('btn-demo-user')?.addEventListener('click', () => {
+      setMode('login');
+      $('auth-username').value = 'analyst';
+      $('auth-password').value = 'demo123';
+      toast('Standard demo credentials filled in', 'success');
+    });
+
+    $('nav-auth-btn')?.addEventListener('click', () => {
+      if (state.token) {
+        handleUnauthorized();
+        toast('Signed out', 'success');
+      } else {
+        $('auth-section')?.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+        $('auth-username')?.focus({ preventScroll: true });
+      }
+    });
+
+    $('nav-workspace')?.addEventListener('click', () => {
+      const target = state.token ? $('workspace') : $('auth-section');
+      target?.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+    });
+
+    $('auth-form')?.addEventListener('submit', async e => {
+      e.preventDefault();
+      errBox?.classList.add('hidden');
+      const username = ($('auth-username')?.value || '').trim();
+      const password = ($('auth-password')?.value || '').trim();
+
+      if (!username || !password) {
+        if (errBox) {
+          errBox.textContent = 'Please enter both your username and password.';
+          errBox.classList.remove('hidden');
+        }
+        return;
+      }
+
+      if (submitBtn) submitBtn.disabled = true;
+
+      try {
+        if (state.authMode === 'register') {
+          const regRes = await fetch(`${API_BASE}/register`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password })
+          });
+          const regData = await regRes.json().catch(() => ({}));
+          if (!regRes.ok) {
+            throw new Error(regData.detail || 'Could not create that account.');
+          }
+        }
+
+        const form = new URLSearchParams();
+        form.append('username', username);
+        form.append('password', password);
+        const loginRes = await fetch(`${API_BASE}/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: form
+        });
+        const loginData = await loginRes.json().catch(() => ({}));
+        if (!loginRes.ok) {
+          throw new Error(loginData.detail || 'Incorrect username or password.');
+        }
+
+        state.token = loginData.access_token;
+        state.username = username;
+        localStorage.setItem('ba_token', state.token);
+        localStorage.setItem('ba_username', username);
+        updateAuthUI();
+        refreshHistory();
+        toast('Signed in', 'success');
+        $('workspace')?.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = err.message || 'Sign-in failed. Please try again.';
+          errBox.classList.remove('hidden');
+        }
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+  }
+
+  // =========================================================================
+  // 4. HEALTH & DEMO MODE BANNER
+  // =========================================================================
+  async function checkHealth() {
+    const banner = $('demo-banner');
+    const tag = $('backend-status-tag');
+    try {
+      const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(4000) });
+      state.isOnline = res.ok;
+      if (res.ok) {
+        const data = await res.json();
+        state.apiKeyConfigured = Boolean(data.api_key_configured);
+        if (banner) banner.classList.toggle('hidden', state.apiKeyConfigured);
+        if (tag) tag.textContent = state.apiKeyConfigured ? 'Live AI ready' : 'Demo mode';
+      } else {
+        state.apiKeyConfigured = false;
+        banner?.classList.remove('hidden');
+      }
+    } catch {
+      state.isOnline = false;
+      state.apiKeyConfigured = false;
+      banner?.classList.remove('hidden');
+      if (tag) tag.textContent = 'Server unreachable';
+    }
+  }
+
+  // =========================================================================
+  // 5. WORKSPACE: UPLOAD, WORD COUNT, AUTO-DETECT, 4-STEP PROGRESS, RESULT
+  // =========================================================================
+  function populateTypeDropdown() {
+    const select = $('doc-type-select');
+    if (!select) return;
+    const opts = [`<option value="auto">Auto-Detect Mode</option>`];
+    DOC_TYPE_KEYS.forEach(key => {
+      opts.push(`<option value="${key}">${esc(AGENT_CONFIGS[key].name)}</option>`);
+    });
+    select.innerHTML = opts.join('');
+    select.value = 'auto';
+  }
+
+  function updateConditionalFields() {
+    const effectiveType = state.selectedType === 'auto' ? state.detectedType : state.selectedType;
+    $('gap-secondary-wrap')?.classList.toggle('hidden', effectiveType !== 'gap-analysis');
+    $('meeting-fields-wrap')?.classList.toggle('hidden', effectiveType !== 'meeting-prep');
+  }
+
+  function updateWordCount() {
+    const text = ($('main-input')?.value || '').trim();
+    const words = text ? text.split(/\s+/).length : 0;
+    const el = $('word-count');
+    if (el) el.textContent = `${words} ${words === 1 ? 'word' : 'words'}`;
+  }
+
+  function setDetectPill(mode, label) {
+    const pill = $('detect-status-pill');
+    const textEl = $('detect-status-text');
+    if (!pill || !textEl) return;
+    pill.classList.toggle('is-detecting', mode === 'detecting');
+    textEl.textContent = label;
+  }
+
+  async function runAutoDetectPreview() {
+    const text = ($('main-input')?.value || '').trim();
+    if (!state.token || state.selectedType !== 'auto' || text.length < 15 || state.isGenerating) {
+      return;
+    }
+
+    setDetectPill('detecting', 'Detecting document type…');
+    try {
+      const res = await fetch(`${API_BASE}/detect-intent`, {
+        method: 'POST',
+        headers: getHeaders(true),
+        body: JSON.stringify({ text })
+      });
+      if (res.status === 401) return handleUnauthorized('Your session expired. Please sign in again.');
+      if (!res.ok) throw new Error('Detection failed');
+      const data = await res.json();
+      const detected = AGENT_CONFIGS[data.agent] && data.agent !== 'auto' ? data.agent : 'requirements';
+      state.detectedType = detected;
+      setDetectPill('done', `Detected: ${AGENT_CONFIGS[detected].name}`);
+      updateConditionalFields();
+    } catch {
+      setDetectPill('idle', 'Auto-Detect ready');
+    }
+  }
+
+  function scheduleDetectPreview() {
+    clearTimeout(state.detectTimer);
+    if (state.selectedType !== 'auto') return;
+    const text = ($('main-input')?.value || '').trim();
+    if (text.length < 15) {
+      state.detectedType = null;
+      setDetectPill('idle', 'Auto-Detect ready');
+      updateConditionalFields();
+      return;
+    }
+    state.detectTimer = setTimeout(runAutoDetectPreview, 650);
+  }
+
+  async function uploadSelectedFile(file) {
     if (!file) return;
-    if (!state.isApiOnline) { toast('Backend is offline.', 'error'); return; }
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith('.txt') && !lower.endsWith('.md') && !lower.endsWith('.docx')) {
+      toast('Please upload a .txt, .md, or .docx file.', 'error');
+      return;
+    }
 
     const formData = new FormData();
     formData.append('file', file);
 
     try {
-      toast(`Uploading ${file.name}...`, 'info');
-      const res = await fetch(`${API_BASE}/upload`, { 
-        method: 'POST', 
-        headers: { 'Authorization': `Bearer ${state.token}` },
-        body: formData 
+      toast(`Reading ${file.name}…`);
+      const res = await fetch(`${API_BASE}/upload`, {
+        method: 'POST',
+        headers: getHeaders(false),
+        body: formData
       });
-      if (res.status === 401) return handleUnauthorized();
-      if (!res.ok) throw new Error('Upload failed');
-      const data = await res.json();
-      mainInput.value = data.text;
-      charCount.textContent = data.text.length;
-      saveCurrentInputState();
-      toast('File content attached', 'success');
+      if (res.status === 401) return handleUnauthorized('Your session expired. Please sign in again.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || 'Could not read that file.');
+      }
+
+      $('main-input').value = data.text || '';
+      state.attachedFile = data.filename || file.name;
+      $('file-chip-name').textContent = state.attachedFile;
+      $('file-chip')?.classList.remove('hidden');
+      updateWordCount();
+      toast(`Loaded ${state.attachedFile}`, 'success');
+      runAutoDetectPreview();
     } catch (err) {
-      toast(err.message, 'error');
-    }
-    e.target.value = '';
-  }
-
-  async function processInput() {
-    const text = mainInput.value.trim();
-    if (!text) { toast('Please enter some input text', 'error'); return; }
-    if (text.length < 10) { toast('Please enter more detail (10+ characters).', 'error'); return; }
-    if (!state.isApiOnline) { toast('Backend is offline. Please check FastAPI server.', 'error'); return; }
-
-    let agent = state.currentAgent;
-    let autoDetected = false;
-    let intentData = null;
-
-    showProcessing();
-
-    try {
-      if (agent === 'auto') {
-        setStep('step-detect', 'active');
-        $('processing-text').textContent = 'Detecting intent...';
-        const detectRes = await fetch(`${API_BASE}/detect-intent`, {
-          method: 'POST', headers: getHeaders(),
-          body: JSON.stringify({ text })
-        });
-        if (detectRes.status === 401) return handleUnauthorized();
-        if (!detectRes.ok) throw new Error('Intent detection failed');
-        intentData = await detectRes.json();
-        agent = intentData.agent || 'requirements';
-        autoDetected = true;
-        setStep('step-detect', 'done');
-        toast(`Smart Route: ${agentMeta[agent]?.name || agent} (${Math.round((intentData.confidence || 0.9) * 100)}% confidence)`, 'info');
-      }
-
-      setStep('step-route', 'done');
-      setStep('step-process', 'active');
-      $('processing-text').textContent = `Processing with ${agentMeta[agent]?.name || agent}...`;
-
-      let payload = { text };
-      if (agent === 'meeting-prep') {
-        payload.topic = $('meeting-topic')?.value || '';
-        payload.attendees = $('meeting-attendees')?.value || '';
-      } else if (agent === 'gap-analysis') {
-        payload = { as_is: text, to_be: secondaryInput?.value?.trim() || '' };
-        if (!payload.to_be) throw new Error('Gap Analysis requires To-Be (Second Document) text.');
-      }
-
-      const res = await fetch(`${API_BASE}${agentMeta[agent].endpoint}`, {
-        method: 'POST', headers: getHeaders(),
-        body: JSON.stringify(payload)
-      });
-
-      if (res.status === 401) return handleUnauthorized();
-      if (!res.ok) throw new Error(`API Error: ${res.statusText}`);
-      const result = await res.json();
-
-      if (intentData) result._intentData = intentData;
-
-      setStep('step-process', 'done');
-      setStep('step-render', 'active');
-      
-      hideProcessing();
-      showSkeleton();
-      await new Promise(r => setTimeout(r, 400));
-      hideSkeleton();
-      
-      state.sessionsByAgent[agent] = { result, agent, timestamp: new Date().toISOString() };
-      if (state.currentAgent === 'auto') state.sessionsByAgent['auto'] = state.sessionsByAgent[agent];
-
-      renderOutput(result, agent);
-      saveToHistory(result, agent, autoDetected);
-      updateStats(agent);
-
-      if (result._saveInfo && result._saveInfo.saved) $('save-indicator').classList.remove('hidden');
-      else $('save-indicator').classList.add('hidden');
-
-    } catch (err) {
-      hideProcessing(); hideSkeleton();
-      toast(err.message, 'error');
+      toast(err.message || 'File upload failed.', 'error');
     }
   }
 
-  async function fetchSavedFiles() {
-    if (!state.isApiOnline || !state.token) return;
-    try {
-      const res = await fetch(`${API_BASE}/saved-files`, { headers: getHeaders() });
-      if (res.status === 401) return handleUnauthorized();
-      if (!res.ok) return;
-      const files = await res.json();
-      renderFilesList(files);
-    } catch (e) { console.error(e); }
+  // 4-step progress bar helpers
+  function resetProgress() {
+    ['step-reading', 'step-detecting', 'step-drafting', 'step-formatting'].forEach(id => {
+      const el = $(id);
+      if (!el) return;
+      el.classList.remove('is-active', 'is-done');
+      el.style.removeProperty('--step-pct');
+    });
   }
 
-  // ---- RENDERING LOGIC ----
-  function renderFilesList(filesObj) {
-    const list = $('files-list');
-    let html = '';
-    let hasFiles = false;
-
-    for (const [agent, files] of Object.entries(filesObj)) {
-      if (files.length > 0) {
-        hasFiles = true;
-        html += `<div class="file-group"><div class="file-group-title">${agentMeta[agent]?.name || agent}</div>`;
-        files.forEach(f => {
-          html += `
-            <div class="file-item" data-agent="${agent}" data-file="${f.name}" data-id="${f.id}">
-              <div class="file-item-header">
-                <span class="file-item-type">${agent.toUpperCase()}</span>
-                <span class="file-item-time">${new Date(f.modified).toLocaleDateString()}</span>
-              </div>
-              <div class="file-item-name">${esc(f.name)}</div>
-            </div>`;
-        });
-        html += `</div>`;
-      }
+  function setProgressStep(stepId, status, pct = 60) {
+    const el = $(stepId);
+    if (!el) return;
+    el.classList.remove('is-active', 'is-done');
+    if (status === 'active') {
+      el.classList.add('is-active');
+      el.style.setProperty('--step-pct', `${pct}%`);
+    } else if (status === 'done') {
+      el.classList.add('is-done');
+      el.style.removeProperty('--step-pct');
     }
+  }
 
-    if (!hasFiles) {
-      list.innerHTML = '<div class="history-empty"><p>No saved files found.</p></div>';
+  function startDraftingFill() {
+    clearInterval(state.draftingTimer);
+    let pct = 18;
+    setProgressStep('step-drafting', 'active', pct);
+    state.draftingTimer = setInterval(() => {
+      pct = Math.min(88, pct + 4);
+      setProgressStep('step-drafting', 'active', pct);
+    }, 380);
+  }
+
+  function stopDraftingFill() {
+    clearInterval(state.draftingTimer);
+    state.draftingTimer = null;
+  }
+
+  function showResultState(view) {
+    const card = $('result-card');
+    $('result-empty')?.classList.toggle('hidden', view !== 'empty');
+    $('result-skeleton')?.classList.toggle('hidden', view !== 'loading');
+    $('result-error')?.classList.toggle('hidden', view !== 'error');
+    $('result-success')?.classList.toggle('hidden', view !== 'success');
+    if (card) card.setAttribute('aria-busy', view === 'loading' ? 'true' : 'false');
+  }
+
+  function friendlyErrorMessage(rawMessage, statusCode) {
+    if (statusCode === 429) {
+      return 'Daily request limit reached. Please wait and try again later.';
+    }
+    if (statusCode === 413) {
+      return 'That input is too long. Please shorten it and try again.';
+    }
+    if (statusCode >= 500) {
+      return 'The AI service ran into a temporary issue while drafting your document. Please retry.';
+    }
+    if (!rawMessage || rawMessage.startsWith('{') || rawMessage.includes('Traceback')) {
+      return 'Something went wrong while generating your document. Please retry.';
+    }
+    return rawMessage;
+  }
+
+  async function generateDocument() {
+    if (state.isGenerating) return;
+    const text = ($('main-input')?.value || '').trim();
+    if (!text) {
+      toast('Paste client notes or click Try an example first.', 'error');
+      $('main-input')?.focus();
+      return;
+    }
+    if (text.length < 10) {
+      toast('Please add a bit more detail (at least 10 characters).', 'error');
       return;
     }
 
-    list.innerHTML = html;
+    state.isGenerating = true;
+    $('btn-generate').disabled = true;
+    clearTimeout(state.detectTimer);
+    resetProgress();
+    showResultState('loading');
 
-    list.querySelectorAll('.file-item').forEach(item => {
-      item.addEventListener('click', async () => {
-        const agent = item.dataset.agent;
-        const filename = item.dataset.file;
-        const id = item.dataset.id;
-        try {
-          const res = await fetch(`${API_BASE}/saved-files/${id}`, { headers: getHeaders() });
-          if (res.status === 401) return handleUnauthorized();
-          if (!res.ok) throw new Error('File not found');
-          const data = await res.json();
-          selectAgent(agent);
-          if (data.json_result) {
-            const parsed = typeof data.json_result === 'string' ? JSON.parse(data.json_result) : data.json_result;
-            state.sessionsByAgent[agent] = { result: parsed, agent, timestamp: new Date().toISOString() };
-            renderOutput(parsed, agent);
-            filesPanel.classList.add('hidden');
+    try {
+      // Step 1: Reading
+      setProgressStep('step-reading', 'active', 70);
+      await new Promise(r => setTimeout(r, 120));
+      setProgressStep('step-reading', 'done');
+
+      // Step 2: Detecting type (via real /api/detect-intent when set to auto)
+      let targetAgent = state.selectedType;
+      if (targetAgent === 'auto') {
+        if (state.detectedType) {
+          targetAgent = state.detectedType;
+          setProgressStep('step-detecting', 'done');
+        } else {
+          setProgressStep('step-detecting', 'active', 55);
+          setDetectPill('detecting', 'Detecting document type…');
+          const detectRes = await fetch(`${API_BASE}/detect-intent`, {
+            method: 'POST',
+            headers: getHeaders(true),
+            body: JSON.stringify({ text })
+          });
+          if (detectRes.status === 401) {
+            throw { authExpired: true };
           }
-        } catch { toast('Error loading file', 'error'); }
+          const detectJson = await detectRes.json().catch(() => ({}));
+          if (!detectRes.ok) {
+            throw { status: detectRes.status, message: detectJson.detail || 'Intent detection failed.' };
+          }
+          targetAgent = AGENT_CONFIGS[detectJson.agent] && detectJson.agent !== 'auto'
+            ? detectJson.agent
+            : 'requirements';
+          state.detectedType = targetAgent;
+          setDetectPill('done', `Detected: ${AGENT_CONFIGS[targetAgent].name}`);
+          updateConditionalFields();
+          setProgressStep('step-detecting', 'done');
+        }
+      } else {
+        setProgressStep('step-detecting', 'done');
+      }
+
+      // Build payload for the chosen agent endpoint
+      let payload = { text };
+      if (targetAgent === 'meeting-prep') {
+        payload = {
+          text,
+          topic: ($('meeting-topic')?.value || '').trim(),
+          attendees: ($('meeting-attendees')?.value || '').trim()
+        };
+      } else if (targetAgent === 'gap-analysis') {
+        const toBe = ($('secondary-input')?.value || '').trim();
+        if (!toBe) {
+          throw {
+            status: 400,
+            message: 'Gap analysis needs both current (As-Is) notes and target (To-Be) requirements.'
+          };
+        }
+        payload = { as_is: text, to_be: toBe };
+      }
+
+      // Step 3: Drafting with Claude (smooth progress while awaiting real response)
+      startDraftingFill();
+      const endpointPath = AGENT_CONFIGS[targetAgent].endpoint.replace(/^\/api/, '');
+      const res = await fetch(`${API_BASE}${endpointPath}`, {
+        method: 'POST',
+        headers: getHeaders(true),
+        body: JSON.stringify(payload)
       });
-    });
+
+      if (res.status === 401) {
+        throw { authExpired: true };
+      }
+
+      const result = await res.json().catch(() => null);
+      if (!res.ok || !result) {
+        throw {
+          status: res.status,
+          message: result && result.detail ? result.detail : 'Failed to draft document.'
+        };
+      }
+
+      stopDraftingFill();
+      setProgressStep('step-drafting', 'done');
+
+      // Step 4: Formatting
+      setProgressStep('step-formatting', 'active', 80);
+      renderResult(targetAgent, result);
+      saveLocalHistoryEntry(targetAgent, result);
+      refreshHistory();
+      setProgressStep('step-formatting', 'done');
+      toast(`${AGENT_CONFIGS[targetAgent].name} ready`, 'success');
+    } catch (err) {
+      stopDraftingFill();
+      if (err && err.authExpired) {
+        resetProgress();
+        showResultState('empty');
+        handleUnauthorized('Your session expired. Please sign in again.');
+      } else {
+        const msg = friendlyErrorMessage(err && err.message, err && err.status);
+        $('result-error-msg').textContent = msg;
+        showResultState('error');
+        toast(msg, 'error');
+      }
+    } finally {
+      state.isGenerating = false;
+      $('btn-generate').disabled = false;
+    }
   }
 
-  function renderOutput(result, agent) {
-    inputZone.classList.add('hidden');
-    outputZone.classList.remove('hidden');
-    $('output-agent-name').textContent = agentMeta[agent]?.name || agent;
-    $('output-timestamp').textContent = new Date().toLocaleString();
+  function renderResult(agentKey, r) {
+    state.lastAgent = agentKey;
+    state.lastResult = r;
 
+    const tag = $('result-type-tag');
+    if (tag) {
+      tag.textContent = (AGENT_CONFIGS[agentKey] && AGENT_CONFIGS[agentKey].name) || agentKey;
+      tag.classList.remove('hidden');
+    }
+
+    const body = $('result-body');
+    if (!body) return;
+
+    const type = r.type || agentKey;
     let html = '';
-
-    if (result._intentData) {
-      const intent = result._intentData;
-      html += `
-        <div class="section-card" style="background:var(--accent-soft); border-color:rgba(129,140,248,0.3); margin-bottom: 20px;">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <div>
-              <strong>Smart Intent Detection:</strong> Routed to <strong>${agentMeta[intent.agent]?.name || intent.agent}</strong> 
-              <span class="tag tag-blue">${Math.round((intent.confidence || 0.9) * 100)}% Confidence</span>
-            </div>
-            <button class="btn-sm" onclick="window.location.hash='${intent.agent}'">View in ${agentMeta[intent.agent]?.chip}</button>
-          </div>
-          <p style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 4px;">Reasoning: ${esc(intent.reasoning)}</p>
-        </div>`;
+    switch (type) {
+      case 'requirements': html = renderRequirements(r); break;
+      case 'jira': html = renderJira(r); break;
+      case 'gap-analysis': html = renderGapAnalysis(r); break;
+      case 'test-cases': html = renderTestCases(r); break;
+      case 'meeting-prep': html = renderMeetingPrep(r); break;
+      case 'meeting-minutes':
+      case 'minutes': html = renderMinutes(r); break;
+      case 'action-items': html = renderActionItems(r); break;
+      case 'process-model': html = renderProcessModel(r); break;
+      case 'business-case': html = renderBusinessCase(r); break;
+      case 'risk-log': html = renderRiskLog(r); break;
+      case 'glossary': html = renderGlossary(r); break;
+      default:
+        html = `<pre class="code-block">${esc(resultToMarkdown(agentKey, r))}</pre>`;
     }
 
-    switch (result.type || agent) {
-      case 'requirements': html += renderRequirements(result); break;
-      case 'meeting-prep': html += renderMeetingPrep(result); break;
-      case 'jira': html += renderJira(result); break;
-      case 'gap-analysis': html += renderGapAnalysis(result); break;
-      case 'action-items': html += renderActionItems(result); break;
-      case 'meeting-minutes': case 'minutes': html += renderMinutes(result); break;
-      case 'process-model': html += renderProcessModel(result); break;
-      case 'business-case': html += renderBusinessCase(result); break;
-      case 'risk-log': html += renderRiskLog(result); break;
-      case 'glossary': html += renderGlossary(result); break;
-      case 'test-cases': html += renderTestCases(result); break;
-      default: html += `<pre style="white-space:pre-wrap; font-family:var(--font-mono);">${esc(JSON.stringify(result, null, 2))}</pre>`;
-    }
-    outputContent.innerHTML = html;
-
-    outputContent.querySelectorAll('.action-checkbox').forEach(chk => {
-      chk.addEventListener('change', (e) => {
-        const row = e.target.closest('tr');
-        if (row) row.style.opacity = e.target.checked ? '0.5' : '1';
-      });
-    });
-
-    state.lastResult = result;
-    state.lastAgent = agent;
+    body.innerHTML = html;
+    showResultState('success');
   }
 
-  // --- RENDER HELPERS ---
   function renderRequirements(r) {
-    let h = '<h2>📋 User Stories</h2>';
-    (r.userStories || []).forEach(s => { 
+    let h = '<h3>User stories</h3>';
+    (r.userStories || []).forEach(s => {
       h += `
-        <div class="section-card">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <strong>${s.id}</strong> 
-            <div>
-              ${s.priority ? `<span class="tag ${s.priority==='High'?'tag-red':'tag-yellow'}">${s.priority} Priority</span>` : ''}
-              ${s.storyPoints ? `<span class="tag tag-cyan">${s.storyPoints} pts</span>` : ''}
-            </div>
+        <div class="result-card-item">
+          <div>
+            <strong>${esc(s.id || 'Story')}</strong>
+            ${s.priority ? `<span class="tag">${esc(s.priority)}</span>` : ''}
+            ${s.storyPoints ? `<span class="tag tag--neutral">${esc(String(s.storyPoints))} pts</span>` : ''}
           </div>
-          <p style="margin-top: 6px;">As a <span class="tag tag-blue">${s.role}</span>, I want <strong>${esc(s.want)}</strong>, so that <em>${esc(s.benefit)}</em></p>
-        </div>`; 
+          <p>As a <strong>${esc(s.role || 'user')}</strong>, I want <strong>${esc(s.want || '')}</strong>, so that ${esc(s.benefit || '')}.</p>
+        </div>`;
     });
-    
-    h += '<h2>✅ Acceptance Criteria (Gherkin)</h2>';
-    (r.acceptanceCriteria || []).forEach(ac => { 
+
+    h += '<h3>Acceptance criteria</h3>';
+    (r.acceptanceCriteria || []).forEach(ac => {
       h += `
         <div class="gwt-block">
-          <strong>Story: ${ac.storyId || 'US-001'}</strong><br>
-          <strong>Given</strong> ${esc(ac.given)}<br>
-          <strong>When</strong> ${esc(ac.when)}<br>
-          <strong>Then</strong> ${esc(ac.then)}
-        </div>`; 
+          <strong>${esc(ac.storyId || 'Story')}</strong><br>
+          <strong>Given</strong> ${esc(ac.given || '')}<br>
+          <strong>When</strong> ${esc(ac.when || '')}<br>
+          <strong>Then</strong> ${esc(ac.then || '')}
+        </div>`;
     });
 
-    if (r.nonFunctionalRequirements && r.nonFunctionalRequirements.length > 0) {
-      h += '<h2>🛡️ Non-Functional Requirements (NFRs)</h2><table><thead><tr><th>Category</th><th>Requirement</th></tr></thead><tbody>';
-      r.nonFunctionalRequirements.forEach(nfr => {
-        h += `<tr><td><span class="tag tag-cyan">${esc(nfr.category)}</span></td><td>${esc(nfr.requirement)}</td></tr>`;
+    if ((r.nonFunctionalRequirements || []).length) {
+      h += '<h3>Non-functional requirements</h3><div class="table-scroll"><table class="result-table"><thead><tr><th>Category</th><th>Requirement</th></tr></thead><tbody>';
+      r.nonFunctionalRequirements.forEach(n => {
+        h += `<tr><td><span class="tag">${esc(n.category)}</span></td><td>${esc(n.requirement)}</td></tr>`;
       });
-      h += '</tbody></table>';
+      h += '</tbody></table></div>';
     }
 
-    if (r.definitionOfReady && r.definitionOfReady.length > 0) {
-      h += '<h2>🏁 Definition of Ready (DoR) Checklist</h2><ul>';
-      r.definitionOfReady.forEach(dor => {
-        h += `<li>${dor.status ? '✅' : '⏳'} <strong>${esc(dor.item)}</strong></li>`;
-      });
-      h += '</ul>';
+    if ((r.ambiguities || []).length) {
+      h += '<h3>Ambiguities</h3><ul>' + r.ambiguities.map(a => `<li>${esc(a)}</li>`).join('') + '</ul>';
     }
-
-    h += '<h2>⚠️ Ambiguities</h2><ul>'; (r.ambiguities || []).forEach(a => { h += `<li>${esc(a)}</li>`; }); h += '</ul>';
-    h += '<h2>💡 Assumptions</h2><ul>'; (r.assumptions || []).forEach(a => { h += `<li>${esc(a)}</li>`; }); h += '</ul>';
-    h += '<h2>🔄 Edge Cases</h2><ul>'; (r.edgeCases || []).forEach(e => { h += `<li>${esc(e)}</li>`; }); h += '</ul>';
-    return h;
-  }
-
-  function renderMeetingPrep(r) {
-    let h = `<h2>📅 Meeting Prep: ${esc(r.meetingTopic || 'Stakeholder Alignment')}</h2>`;
-    h += `<p><strong>Duration:</strong> ${esc(r.duration || '45 min')} &nbsp;|&nbsp; <strong>Attendees:</strong> ${(r.attendeeList || []).map(a => `<span class="tag tag-blue">${esc(a)}</span>`).join(' ')}</p>`;
-    h += '<h2>🕐 Timeboxed Agenda</h2><table><thead><tr><th>Time</th><th>Item</th><th>Description</th></tr></thead><tbody>';
-    (r.agenda || []).forEach(a => { h += `<tr><td><strong>${a.time}</strong></td><td>${esc(a.item)}</td><td>${esc(a.desc)}</td></tr>`; });
-    h += '</tbody></table><h2>❓ Questions by Role</h2>';
-    if(r.questions) {
-      ['functional', 'technical', 'business'].forEach(cat => {
-        if (r.questions[cat] && r.questions[cat].length > 0) {
-          h += `<h3>${cat.toUpperCase()} QUESTIONS</h3><ul>`;
-          (r.questions[cat] || []).forEach(q => { h += `<li>${esc(q)}</li>`; }); h += '</ul>';
-        }
-      });
+    if ((r.assumptions || []).length) {
+      h += '<h3>Assumptions</h3><ul>' + r.assumptions.map(a => `<li>${esc(a)}</li>`).join('') + '</ul>';
     }
-    h += '<h2>⚡ Risks</h2><table><thead><tr><th>Type</th><th>Description</th></tr></thead><tbody>';
-    (r.risks || []).forEach(ri => { h += `<tr><td><span class="tag tag-red">${esc(ri.type)}</span></td><td>${esc(ri.desc)}</td></tr>`; });
-    h += '</tbody></table><h2>📝 Prep Checklist</h2><ul>';
-    (r.checklist || []).forEach(c => { h += `<li>☐ ${esc(c)}</li>`; }); h += '</ul>';
+    if ((r.edgeCases || []).length) {
+      h += '<h3>Edge cases</h3><ul>' + r.edgeCases.map(e => `<li>${esc(e)}</li>`).join('') + '</ul>';
+    }
     return h;
   }
 
   function renderJira(r) {
-    let h = '<h2>🎫 JIRA Ticket Draft</h2>';
-    h += `<div class="field-label">Summary / Title</div><div class="field-value" style="font-size:1.05rem;font-weight:700;color:var(--text-primary)">${esc(r.title)}</div>`;
-    h += `<div class="field-label">Description</div><div class="field-value">${esc(r.description)}</div>`;
-    h += `<div class="field-label">User Story</div><div class="section-card">${esc(r.userStory)}</div>`;
-    h += '<div class="field-label">Acceptance Criteria</div>';
-    (r.acceptanceCriteria || []).forEach(ac => { h += `<div class="gwt-block"><strong>AC-${ac.id}</strong><br><strong>Given</strong> ${esc(ac.given)}<br><strong>When</strong> ${esc(ac.when)}<br><strong>Then</strong> ${esc(ac.then)}</div>`; });
-    h += `<div class="field-label">Story Points</div><div class="field-value"><span class="tag tag-cyan">${r.storyPoints?.points || 3} pts</span> — ${esc(r.storyPoints?.reasoning || '')}</div>`;
-    h += `<div class="field-label">Labels</div><div class="field-value">${(r.labels || []).map(l => `<span class="tag tag-blue">${esc(l)}</span>`).join(' ')}</div>`;
-    h += '<div class="field-label">Dependencies</div><ul>'; (r.dependencies || []).forEach(d => { h += `<li>${esc(d)}</li>`; }); h += '</ul>';
-    h += '<div class="field-label">Definition of Done</div><ul>'; (r.definitionOfDone || []).forEach(d => { h += `<li>☐ ${esc(d)}</li>`; }); h += '</ul>';
+    let h = `<h3>${esc(r.title || 'JIRA ticket')}</h3>`;
+    if (r.description) h += `<p>${esc(r.description)}</p>`;
+    if (r.userStory) h += `<div class="result-card-item"><strong>User story:</strong> ${esc(r.userStory)}</div>`;
+    if (r.storyPoints) {
+      h += `<p><span class="tag">${esc(String(r.storyPoints.points ?? 3))} points</span> ${esc(r.storyPoints.reasoning || '')}</p>`;
+    }
+    if ((r.labels || []).length) {
+      h += '<p>' + r.labels.map(l => `<span class="tag tag--neutral">${esc(l)}</span>`).join('') + '</p>';
+    }
+    h += '<h3>Acceptance criteria</h3>';
+    (r.acceptanceCriteria || []).forEach(ac => {
+      h += `<div class="gwt-block"><strong>AC-${esc(String(ac.id ?? ''))}</strong><br><strong>Given</strong> ${esc(ac.given || '')}<br><strong>When</strong> ${esc(ac.when || '')}<br><strong>Then</strong> ${esc(ac.then || '')}</div>`;
+    });
+    if ((r.dependencies || []).length) {
+      h += '<h3>Dependencies</h3><ul>' + r.dependencies.map(d => `<li>${esc(d)}</li>`).join('') + '</ul>';
+    }
+    if ((r.definitionOfDone || []).length) {
+      h += '<h3>Definition of done</h3><ul>' + r.definitionOfDone.map(d => `<li>${esc(d)}</li>`).join('') + '</ul>';
+    }
     return h;
   }
 
   function renderGapAnalysis(r) {
-    let h = `<h2>🔍 Gap Analysis Report</h2><p>As-Is Count: <span class="tag tag-yellow">${r.asIsCount || 1}</span> &nbsp; To-Be Count: <span class="tag tag-green">${r.toBeCount || 1}</span></p>`;
-    h += '<h2>🚨 Identified Gaps</h2><table><thead><tr><th>Type</th><th>Item</th><th>Severity</th><th>Description</th></tr></thead><tbody>';
+    let h = `<h3>Identified gaps</h3><p><span class="tag tag--neutral">As-Is: ${esc(String(r.asIsCount ?? 0))}</span> <span class="tag tag--success">To-Be: ${esc(String(r.toBeCount ?? 0))}</span></p>`;
+    h += '<div class="table-scroll"><table class="result-table"><thead><tr><th>Type</th><th>Item</th><th>Severity</th><th>Description</th></tr></thead><tbody>';
     (r.gaps || []).forEach(g => {
-      const sev = g.severity === 'High' ? 'tag-red' : g.severity === 'Medium' ? 'tag-yellow' : 'tag-green';
-      h += `<tr><td>${esc(g.type)}</td><td>${esc(g.item)}</td><td><span class="tag ${sev}">${g.severity}</span></td><td>${esc(g.desc)}</td></tr>`;
+      const cls = g.severity === 'High' ? 'tag--error' : g.severity === 'Low' ? 'tag--success' : '';
+      h += `<tr><td>${esc(g.type)}</td><td>${esc(g.item)}</td><td><span class="tag ${cls}">${esc(g.severity)}</span></td><td>${esc(g.desc)}</td></tr>`;
     });
-    h += '</tbody></table><h2>⚔️ Conflicts</h2><table><thead><tr><th>As-Is</th><th>To-Be</th><th>Analysis</th></tr></thead><tbody>';
-    (r.conflicts || []).forEach(c => { h += `<tr><td>${esc(c.asIs)}</td><td>${esc(c.toBe)}</td><td>${esc(c.desc)}</td></tr>`; });
-    h += '</tbody></table><h2>💡 Recommendations</h2><table><thead><tr><th>Action</th><th>Priority</th><th>Effort</th></tr></thead><tbody>';
-    (r.recommendations || []).forEach(rec => {
-      const p = rec.priority === 'High' ? 'tag-red' : 'tag-yellow';
-      h += `<tr><td>${esc(rec.action)}</td><td><span class="tag ${p}">${rec.priority}</span></td><td>${esc(rec.effort)}</td></tr>`;
-    });
-    h += '</tbody></table>';
+    h += '</tbody></table></div>';
 
-    if (r.roadmapPhasing && r.roadmapPhasing.length > 0) {
-      h += '<h2>🚀 Implementation Roadmap / Phasing</h2><table><thead><tr><th>Phase</th><th>Recommended Action</th><th>Effort</th><th>Impact</th></tr></thead><tbody>';
-      r.roadmapPhasing.forEach(ph => {
-        h += `<tr><td><span class="tag tag-cyan">${esc(ph.phase)}</span></td><td>${esc(ph.action)}</td><td>${esc(ph.effort)}</td><td><span class="tag tag-green">${esc(ph.impact)}</span></td></tr>`;
+    if ((r.conflicts || []).length) {
+      h += '<h3>Conflicts</h3><div class="table-scroll"><table class="result-table"><thead><tr><th>As-Is</th><th>To-Be</th><th>Analysis</th></tr></thead><tbody>';
+      r.conflicts.forEach(c => {
+        h += `<tr><td>${esc(c.asIs)}</td><td>${esc(c.toBe)}</td><td>${esc(c.desc)}</td></tr>`;
       });
-      h += '</tbody></table>';
+      h += '</tbody></table></div>';
+    }
+
+    if ((r.recommendations || []).length) {
+      h += '<h3>Recommendations</h3><ul>';
+      r.recommendations.forEach(rec => {
+        h += `<li><strong>${esc(rec.priority || '')}:</strong> ${esc(rec.action || '')} (${esc(rec.effort || '')} effort)</li>`;
+      });
+      h += '</ul>';
+    }
+    return h;
+  }
+
+  function renderTestCases(r) {
+    let h = `<h3>${esc(r.featureTitle || 'QA test suite')}</h3>`;
+    if (r.summary) h += `<p>${esc(r.summary)}</p>`;
+    (r.testCases || []).forEach(tc => {
+      h += `
+        <div class="result-card-item">
+          <div><strong>${esc(tc.id || '')}: ${esc(tc.title || '')}</strong> <span class="tag">${esc(tc.type || '')}</span> <span class="tag tag--neutral">${esc(tc.requirementId || '')}</span></div>
+          <p><strong>Preconditions:</strong> ${esc(tc.preconditions || '')}</p>
+          <ul>${(tc.steps || []).map(st => `<li>${esc(st)}</li>`).join('')}</ul>
+          <p><strong>Expected result:</strong> ${esc(tc.expectedResult || '')}</p>
+        </div>`;
+    });
+    return h;
+  }
+
+  function renderMeetingPrep(r) {
+    let h = `<h3>${esc(r.meetingTopic || 'Meeting prep')}</h3>`;
+    h += `<p><strong>Duration:</strong> ${esc(r.duration || '45 min')}</p>`;
+    if ((r.attendeeList || []).length) {
+      h += '<p>' + r.attendeeList.map(a => `<span class="tag tag--neutral">${esc(a)}</span>`).join('') + '</p>';
+    }
+    h += '<h3>Agenda</h3><div class="table-scroll"><table class="result-table"><thead><tr><th>Time</th><th>Item</th><th>Notes</th></tr></thead><tbody>';
+    (r.agenda || []).forEach(a => {
+      h += `<tr><td>${esc(a.time)}</td><td><strong>${esc(a.item)}</strong></td><td>${esc(a.desc)}</td></tr>`;
+    });
+    h += '</tbody></table></div><h3>Questions</h3>';
+    Object.entries(r.questions || {}).forEach(([cat, qs]) => {
+      if ((qs || []).length) {
+        h += `<h4>${esc(cat)}</h4><ul>${qs.map(q => `<li>${esc(q)}</li>`).join('')}</ul>`;
+      }
+    });
+    if ((r.checklist || []).length) {
+      h += '<h3>Checklist</h3><ul>' + r.checklist.map(c => `<li>${esc(c)}</li>`).join('') + '</ul>';
+    }
+    return h;
+  }
+
+  function renderMinutes(r) {
+    let h = `<h3>${esc(r.title || 'Meeting minutes')}</h3>`;
+    if (r.executiveSummary) h += `<div class="result-card-item">${esc(r.executiveSummary)}</div>`;
+    if ((r.discussionPoints || []).length) {
+      h += '<h3>Discussion points</h3><div class="table-scroll"><table class="result-table"><thead><tr><th>Topic</th><th>Summary</th><th>Consensus</th></tr></thead><tbody>';
+      r.discussionPoints.forEach(dp => {
+        h += `<tr><td><strong>${esc(dp.topic)}</strong></td><td>${esc(dp.summary)}</td><td><span class="tag tag--success">${esc(dp.consensus)}</span></td></tr>`;
+      });
+      h += '</tbody></table></div>';
+    }
+    if ((r.decisions || []).length) {
+      h += '<h3>Decision log</h3><ul>';
+      r.decisions.forEach(d => h += `<li><strong>${esc(d.id || '')}</strong>: ${esc(d.decision || '')} (${esc(d.owner || '')})</li>`);
+      h += '</ul>';
+    }
+    if ((r.actionItems || []).length) {
+      h += '<h3>Action items</h3><div class="table-scroll"><table class="result-table"><thead><tr><th>ID</th><th>Task</th><th>Owner</th><th>Due</th></tr></thead><tbody>';
+      r.actionItems.forEach(a => {
+        h += `<tr><td>${esc(a.id)}</td><td>${esc(a.task)}</td><td>${esc(a.owner)}</td><td>${esc(a.dueDate)}</td></tr>`;
+      });
+      h += '</tbody></table></div>';
     }
     return h;
   }
 
   function renderActionItems(r) {
-    let h = `<h2>📝 Meeting Summary</h2><div class="section-card">${esc(r.summary)}</div>`;
-    h += '<h2>✅ Decisions Made</h2><ul>'; (r.decisions || []).forEach(d => { h += `<li>${esc(d)}</li>`; }); h += '</ul>';
-    h += '<h2>🎯 Action Items</h2><table><thead><tr><th>Status</th><th>#</th><th>Task</th><th>Owner</th><th>Deadline</th></tr></thead><tbody>';
-    (r.actionItems || []).forEach((a, i) => { 
-      h += `<tr><td><input type="checkbox" class="action-checkbox" style="cursor:pointer"></td><td>${i + 1}</td><td>${esc(a.task)}</td><td><span class="tag tag-blue">${esc(a.owner)}</span></td><td><span class="tag tag-yellow">${esc(a.deadline)}</span></td></tr>`; 
+    let h = `<h3>Summary</h3><div class="result-card-item">${esc(r.summary || '')}</div>`;
+    if ((r.decisions || []).length) {
+      h += '<h3>Decisions</h3><ul>' + r.decisions.map(d => `<li>${esc(d)}</li>`).join('') + '</ul>';
+    }
+    h += '<h3>Action items</h3><div class="table-scroll"><table class="result-table"><thead><tr><th>#</th><th>Task</th><th>Owner</th><th>Deadline</th></tr></thead><tbody>';
+    (r.actionItems || []).forEach((a, i) => {
+      h += `<tr><td>${i + 1}</td><td>${esc(a.task)}</td><td><span class="tag">${esc(a.owner)}</span></td><td>${esc(a.deadline)}</td></tr>`;
     });
-    h += '</tbody></table>';
-    return h;
-  }
-
-  function renderMinutes(r) {
-    let h = `<h2>🎙️ ${esc(r.title || 'Executive Meeting Minutes')}</h2>`;
-    h += `<p><strong>Date:</strong> ${esc(r.date || 'Today')} &nbsp;|&nbsp; <strong>Attendees:</strong> ${(r.attendees || []).map(a => `<span class="tag tag-blue">${esc(a)}</span>`).join(' ')}</p>`;
-    h += `<h2>📌 Executive Summary</h2><div class="section-card">${esc(r.executiveSummary)}</div>`;
-    h += '<h2>💬 Discussion Points & Consensus</h2><table><thead><tr><th>Topic</th><th>Summary</th><th>Consensus</th></tr></thead><tbody>';
-    (r.discussionPoints || []).forEach(dp => {
-      h += `<tr><td><strong>${esc(dp.topic)}</strong></td><td>${esc(dp.summary)}</td><td><span class="tag tag-green">${esc(dp.consensus)}</span></td></tr>`;
-    });
-    h += '</tbody></table><h2>✅ Decision Log</h2><table><thead><tr><th>ID</th><th>Decision</th><th>Rationale</th><th>Owner</th></tr></thead><tbody>';
-    (r.decisions || []).forEach(d => {
-      h += `<tr><td><span class="tag tag-cyan">${esc(d.id)}</span></td><td>${esc(d.decision)}</td><td>${esc(d.rationale)}</td><td><span class="tag tag-blue">${esc(d.owner)}</span></td></tr>`;
-    });
-    h += '</tbody></table><h2>🎯 Action Items</h2><table><thead><tr><th>Status</th><th>ID</th><th>Task</th><th>Owner</th><th>Due Date</th><th>Priority</th></tr></thead><tbody>';
-    (r.actionItems || []).forEach(a => {
-      h += `<tr><td><input type="checkbox" class="action-checkbox" style="cursor:pointer"></td><td>${esc(a.id)}</td><td>${esc(a.task)}</td><td><span class="tag tag-blue">${esc(a.owner)}</span></td><td>${esc(a.dueDate)}</td><td><span class="tag ${a.priority==='High'?'tag-red':'tag-yellow'}">${esc(a.priority)}</span></td></tr>`;
-    });
-    h += '</tbody></table>';
+    h += '</tbody></table></div>';
+    if ((r.openQuestions || []).length) {
+      h += '<h3>Open questions</h3><ul>' + r.openQuestions.map(q => `<li>${esc(q)}</li>`).join('') + '</ul>';
+    }
     return h;
   }
 
   function renderProcessModel(r) {
-    let h = `<h2>🔄 Process Model: ${esc(r.processName || 'Workflow Model')}</h2>`;
-    h += `<p>${esc(r.overview)}</p>`;
-    h += '<h2>🏊 Swimlanes</h2>';
+    let h = `<h3>${esc(r.processName || 'Process model')}</h3>`;
+    if (r.overview) h += `<p>${esc(r.overview)}</p>`;
     (r.swimlanes || []).forEach(s => {
-      h += `<div class="section-card"><strong>Role: <span class="tag tag-blue">${esc(s.role)}</span></strong><ul>`;
-      (s.steps || []).forEach(st => { h += `<li>${esc(st)}</li>`; });
-      h += '</ul></div>';
+      h += `<div class="result-card-item"><strong>${esc(s.role)}</strong><ul>${(s.steps || []).map(st => `<li>${esc(st)}</li>`).join('')}</ul></div>`;
     });
-    h += '<h2>⚡ Decision Points</h2><table><thead><tr><th>ID</th><th>Question</th><th>Decision Maker</th></tr></thead><tbody>';
-    (r.decisionPoints || []).forEach(d => {
-      h += `<tr><td><span class="tag tag-cyan">${esc(d.id)}</span></td><td>${esc(d.question)}</td><td>${esc(d.actor)}</td></tr>`;
-    });
-    h += '</tbody></table><h2>⚠️ Bottlenecks & Friction Points</h2><table><thead><tr><th>Stage</th><th>Cause</th><th>Optimization Suggestion</th></tr></thead><tbody>';
-    (r.bottlenecks || []).forEach(b => {
-      h += `<tr><td><span class="tag tag-red">${esc(b.stage)}</span></td><td>${esc(b.cause)}</td><td>${esc(b.recommendation)}</td></tr>`;
-    });
-    h += '</tbody></table>';
+    if ((r.bottlenecks || []).length) {
+      h += '<h3>Bottlenecks</h3><ul>' + r.bottlenecks.map(b => `<li><strong>${esc(b.stage)}:</strong> ${esc(b.cause)} — ${esc(b.recommendation)}</li>`).join('') + '</ul>';
+    }
     if (r.mermaidDiagram) {
-      h += `<h2>📊 Visual Mermaid Flowchart Code</h2><pre style="background:rgba(0,0,0,0.4); padding:12px; border-radius:6px; font-family:var(--font-mono); color:var(--text-accent);">${esc(r.mermaidDiagram)}</pre>`;
+      h += `<h3>Mermaid flowchart</h3><pre class="code-block">${esc(r.mermaidDiagram)}</pre>`;
     }
     return h;
   }
 
   function renderBusinessCase(r) {
-    let h = `<h2>💰 Business Case: ${esc(r.projectTitle || 'Project Initiative')}</h2>`;
-    h += `<h2>🎯 Problem Statement</h2><div class="section-card">${esc(r.problemStatement)}</div>`;
-    h += `<h2>💡 Proposed Solution</h2><div class="section-card">${esc(r.proposedSolution)}</div>`;
+    let h = `<h3>${esc(r.projectTitle || 'Business case')}</h3>`;
+    if (r.problemStatement) h += `<div class="result-card-item"><strong>Problem:</strong> ${esc(r.problemStatement)}</div>`;
+    if (r.proposedSolution) h += `<div class="result-card-item"><strong>Proposed solution:</strong> ${esc(r.proposedSolution)}</div>`;
     if (r.financialSummary) {
-      h += `
-        <h2>📊 Financial Executive Summary</h2>
-        <div class="stats-grid" style="margin-bottom: 20px;">
-          <div class="stat-item"><span class="stat-value" style="font-size:1.2rem;color:var(--text-danger);">${esc(r.financialSummary.estimatedCost)}</span><span class="stat-label">Estimated Cost</span></div>
-          <div class="stat-item"><span class="stat-value" style="font-size:1.2rem;color:var(--text-success);">${esc(r.financialSummary.annualSavings)}</span><span class="stat-label">Annual Savings</span></div>
-          <div class="stat-item"><span class="stat-value" style="font-size:1.2rem;color:var(--text-cyan);">${esc(r.financialSummary.paybackPeriod)}</span><span class="stat-label">Payback Period</span></div>
-          <div class="stat-item"><span class="stat-value" style="font-size:1.2rem;color:var(--text-accent);">${esc(r.financialSummary.estimatedRoi)}</span><span class="stat-label">ROI (Year 1)</span></div>
-        </div>`;
+      const f = r.financialSummary;
+      h += '<h3>Financial summary</h3><div class="table-scroll"><table class="result-table"><tbody>';
+      h += `<tr><th>Estimated cost</th><td>${esc(f.estimatedCost)}</td></tr>`;
+      h += `<tr><th>Annual savings</th><td>${esc(f.annualSavings)}</td></tr>`;
+      h += `<tr><th>Payback period</th><td>${esc(f.paybackPeriod)}</td></tr>`;
+      h += `<tr><th>Estimated ROI</th><td>${esc(f.estimatedRoi)}</td></tr>`;
+      h += '</tbody></table></div>';
     }
-    h += '<h2>💵 Cost Breakdown</h2><table><thead><tr><th>Category</th><th>Amount</th><th>Notes</th></tr></thead><tbody>';
-    (r.costBreakdown || []).forEach(c => {
-      h += `<tr><td>${esc(c.category)}</td><td><strong style="color:var(--text-danger);">${esc(c.amount)}</strong></td><td>${esc(c.notes)}</td></tr>`;
-    });
-    h += '</tbody></table><h2>📈 Benefit Breakdown</h2><table><thead><tr><th>Benefit</th><th>Value</th><th>Type</th></tr></thead><tbody>';
-    (r.benefitBreakdown || []).forEach(b => {
-      h += `<tr><td>${esc(b.benefit)}</td><td><strong style="color:var(--text-success);">${esc(b.value)}</strong></td><td><span class="tag tag-green">${esc(b.type)}</span></td></tr>`;
-    });
-    h += '</tbody></table><h2>💡 Final Recommendation</h2><div class="section-card" style="border-color:var(--accent-color); background:rgba(99,102,241,0.1);"><strong>${esc(r.recommendation)}</strong></div>';
+    if (r.recommendation) h += `<div class="result-card-item"><strong>Recommendation:</strong> ${esc(r.recommendation)}</div>`;
     return h;
   }
 
   function renderRiskLog(r) {
-    let h = `<h2>⚠️ RAID Risk & Assumption Log</h2>`;
-    h += '<h2>🚨 Risk Register</h2><table><thead><tr><th>ID</th><th>Category</th><th>Description</th><th>Likelihood</th><th>Impact</th><th>Score</th><th>Mitigation Strategy</th></tr></thead><tbody>';
+    let h = `<h3>${esc(r.projectContext || 'RAID log')}</h3>`;
+    h += '<div class="table-scroll"><table class="result-table"><thead><tr><th>ID</th><th>Category</th><th>Risk</th><th>Score</th><th>Mitigation</th></tr></thead><tbody>';
     (r.risks || []).forEach(rk => {
-      const scoreTag = rk.score >= 7 ? 'tag-red' : rk.score >= 4 ? 'tag-yellow' : 'tag-green';
-      h += `<tr><td><span class="tag tag-cyan">${esc(rk.id)}</span></td><td>${esc(rk.category)}</td><td>${esc(rk.description)}</td><td>${esc(rk.likelihood)}</td><td>${esc(rk.impact)}</td><td><span class="tag ${scoreTag}">${rk.score || 5}/9</span></td><td>${esc(rk.mitigationStrategy)}</td></tr>`;
+      h += `<tr><td>${esc(rk.id)}</td><td>${esc(rk.category)}</td><td>${esc(rk.description)}</td><td><span class="tag">${esc(String(rk.score ?? 5))}/9</span></td><td>${esc(rk.mitigationStrategy)}</td></tr>`;
     });
-    h += '</tbody></table><h2>💡 Key Assumptions</h2><table><thead><tr><th>ID</th><th>Statement</th><th>Validation Method</th><th>Status</th></tr></thead><tbody>';
-    (r.assumptions || []).forEach(a => {
-      h += `<tr><td><span class="tag tag-cyan">${esc(a.id)}</span></td><td>${esc(a.statement)}</td><td>${esc(a.validationMethod)}</td><td><span class="tag tag-green">${esc(a.status)}</span></td></tr>`;
-    });
-    h += '</tbody></table>';
+    h += '</tbody></table></div>';
+    if ((r.assumptions || []).length) {
+      h += '<h3>Assumptions</h3><ul>' + r.assumptions.map(a => `<li><strong>${esc(a.id)}:</strong> ${esc(a.statement)} (${esc(a.status)})</li>`).join('') + '</ul>';
+    }
     return h;
   }
 
   function renderGlossary(r) {
-    let h = `<h2>📖 Data Dictionary & Glossary: ${esc(r.domainName || 'Domain Glossary')}</h2>`;
-    h += '<h2>📚 Business Terms & Acronyms</h2><table><thead><tr><th>Term</th><th>Category</th><th>Business Definition</th><th>Synonyms</th></tr></thead><tbody>';
+    let h = `<h3>${esc(r.domainName || 'Domain glossary')}</h3>`;
+    h += '<div class="table-scroll"><table class="result-table"><thead><tr><th>Term</th><th>Category</th><th>Definition</th></tr></thead><tbody>';
     (r.glossary || []).forEach(g => {
-      h += `<tr><td><strong style="color:var(--accent-color);">${esc(g.term)}</strong></td><td><span class="tag tag-blue">${esc(g.category)}</span></td><td>${esc(g.definition)}</td><td>${(g.synonyms||[]).join(', ')}</td></tr>`;
+      h += `<tr><td><strong>${esc(g.term)}</strong></td><td><span class="tag">${esc(g.category)}</span></td><td>${esc(g.definition)}</td></tr>`;
     });
-    h += '</tbody></table><h2>🗄️ Data Entities & Attributes</h2>';
-    (r.dataEntities || []).forEach(de => {
-      h += `<div class="section-card"><strong>Entity: <span class="tag tag-cyan">${esc(de.entityName)}</span></strong><p style="font-size:0.82rem;color:var(--text-muted);">${esc(de.description)}</p><table><thead><tr><th>Attribute</th><th>Type</th><th>Required</th><th>Description</th></tr></thead><tbody>`;
-      (de.attributes || []).forEach(attr => {
-        h += `<tr><td><code>${esc(attr.name)}</code></td><td><span class="tag tag-purple">${esc(attr.type)}</span></td><td>${attr.required ? 'Yes' : 'No'}</td><td>${esc(attr.description)}</td></tr>`;
+    h += '</tbody></table></div>';
+    if ((r.dataEntities || []).length) {
+      h += '<h3>Data entities</h3>';
+      r.dataEntities.forEach(de => {
+        h += `<div class="result-card-item"><strong>${esc(de.entityName)}</strong><p>${esc(de.description)}</p></div>`;
       });
-      h += '</tbody></table></div>';
-    });
-    return h;
-  }
-
-  function renderTestCases(r) {
-    let h = `<h2>🧪 QA Test Cases: ${esc(r.featureTitle || 'Feature Test Suite')}</h2>`;
-    h += `<p>${esc(r.summary)}</p>`;
-    (r.testCases || []).forEach(tc => {
-      const typeTag = tc.type === 'Happy Path' ? 'tag-green' : tc.type === 'Negative' ? 'tag-red' : 'tag-yellow';
-      h += `
-        <div class="section-card">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <strong>${esc(tc.id)}: ${esc(tc.title)}</strong>
-            <div>
-              <span class="tag ${typeTag}">${esc(tc.type)}</span>
-              <span class="tag tag-blue">Req: ${esc(tc.requirementId)}</span>
-            </div>
-          </div>
-          <p style="margin-top:6px; font-size:0.82rem;"><strong>Preconditions:</strong> ${esc(tc.preconditions)}</p>
-          <div style="margin-top:6px;"><strong>Execution Steps:</strong><ul>`;
-      (tc.steps || []).forEach(st => { h += `<li>${esc(st)}</li>`; });
-      h += `</ul></div>
-          <p style="margin-top:6px; background:rgba(0,0,0,0.3); padding:8px; border-radius:4px;"><strong>Expected Result:</strong> ${esc(tc.expectedResult)}</p>
-        </div>`;
-    });
-    return h;
-  }
-
-  // ---- HISTORY & STATS ----
-  function saveToHistory(result, agent, autoDetected) {
-    const entry = {
-      id: Date.now(),
-      agent,
-      agentName: agentMeta[agent]?.name || agent,
-      timestamp: new Date().toISOString(),
-      preview: (result.rawInput || '').substring(0, 80) + '...',
-      result,
-      autoDetected
-    };
-    state.history.unshift(entry);
-    if (state.history.length > 50) state.history = state.history.slice(0, 50);
-    localStorage.setItem('ba_history', JSON.stringify(state.history));
-    renderHistory();
-  }
-
-  function renderHistory(filter = '') {
-    $('session-count').textContent = state.history.length + ' items';
-    let filtered = state.history;
-    if (filter) {
-      const q = filter.toLowerCase();
-      filtered = state.history.filter(h => h.agentName.toLowerCase().includes(q) || h.preview.toLowerCase().includes(q));
     }
+    return h;
+  }
+
+  // =========================================================================
+  // 6. RESULT COPY / DOWNLOAD & HISTORY DRAWER (/api/saved-files)
+  // =========================================================================
+  async function copyFormatted(text, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`Copied ${label}`, 'success');
+    } catch {
+      toast('Clipboard access is blocked in this browser.', 'error');
+    }
+  }
+
+  function saveLocalHistoryEntry(agentKey, result) {
+    const entry = {
+      id: (result._saveInfo && result._saveInfo.id) || `local-${Date.now()}`,
+      agent_key: agentKey,
+      name: (result._saveInfo && result._saveInfo.filename) || `${agentKey}_${new Date().toISOString().slice(0, 10)}`,
+      modified: new Date().toISOString(),
+      json_result: result
+    };
+    state.localHistory = [entry, ...state.localHistory.filter(x => x.id !== entry.id)].slice(0, 40);
+    localStorage.setItem('ba_local_history', JSON.stringify(state.localHistory));
+  }
+
+  async function refreshHistory() {
+    if (!state.token) return;
+    try {
+      const res = await fetch(`${API_BASE}/saved-files`, { headers: getHeaders(false) });
+      if (res.status === 401) return;
+      if (!res.ok) return;
+      const grouped = await res.json();
+      const flat = [];
+      Object.entries(grouped || {}).forEach(([agentKey, items]) => {
+        (items || []).forEach(item => {
+          flat.push({
+            id: item.id,
+            agent_key: agentKey,
+            name: item.name,
+            modified: item.modified,
+            fromServer: true
+          });
+        });
+      });
+      flat.sort((a, b) => new Date(b.modified) - new Date(a.modified));
+      state.serverHistory = flat;
+      renderHistoryList($('history-search')?.value || '');
+    } catch {
+      renderHistoryList($('history-search')?.value || '');
+    }
+  }
+
+  function getMergedHistory() {
+    const seenIds = new Set();
+    const merged = [];
+    for (const item of state.serverHistory) {
+      seenIds.add(String(item.id));
+      merged.push(item);
+    }
+    for (const item of state.localHistory) {
+      if (!seenIds.has(String(item.id))) {
+        merged.push(item);
+      }
+    }
+    merged.sort((a, b) => new Date(b.modified) - new Date(a.modified));
+    const countEl = $('nav-history-count');
+    if (countEl) countEl.textContent = String(merged.length);
+    return merged;
+  }
+
+  function renderHistoryList(query = '') {
+    const list = $('history-list');
+    if (!list) return;
+    const all = getMergedHistory();
+    const q = query.trim().toLowerCase();
+    const filtered = q
+      ? all.filter(item => {
+          const typeName = ((AGENT_CONFIGS[item.agent_key] && AGENT_CONFIGS[item.agent_key].name) || item.agent_key).toLowerCase();
+          return item.name.toLowerCase().includes(q) || typeName.includes(q);
+        })
+      : all;
 
     if (filtered.length === 0) {
-      historyList.innerHTML = '<div class="history-empty"><p>No history items found.</p></div>';
+      list.innerHTML = `<div class="history-empty">${all.length === 0 ? 'No saved documents yet. Generate your first document to see it here.' : 'No saved documents match your search.'}</div>`;
       return;
     }
 
-    historyList.innerHTML = filtered.map(h => `
-      <div class="history-item" data-id="${h.id}">
-        <div class="history-item-header">
-          <span class="history-item-agent">${esc(h.agentName)} ${h.autoDetected ? '✨' : ''}</span>
-          <span class="history-item-time">${new Date(h.timestamp).toLocaleTimeString()}</span>
-        </div>
-        <div class="history-item-preview">${esc(h.preview)}</div>
-      </div>
-    `).join('');
+    list.innerHTML = filtered.map(item => {
+      const typeLabel = (AGENT_CONFIGS[item.agent_key] && AGENT_CONFIGS[item.agent_key].shortName) || item.agent_key;
+      const dateLabel = item.modified ? new Date(item.modified).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+      return `
+        <button type="button" class="history-item" data-id="${esc(String(item.id))}" data-agent="${esc(item.agent_key)}">
+          <div class="history-item-top">
+            <span class="tag">${esc(typeLabel)}</span>
+            <span class="history-item-time">${esc(dateLabel)}</span>
+          </div>
+          <span class="history-item-name">${esc(item.name)}</span>
+        </button>`;
+    }).join('');
 
-    historyList.querySelectorAll('.history-item').forEach(item => {
-      item.addEventListener('click', () => {
-        const entry = state.history.find(h => h.id === parseInt(item.dataset.id));
-        if (entry) {
-          selectAgent(entry.agent);
-          state.sessionsByAgent[entry.agent] = { result: entry.result, agent: entry.agent, timestamp: entry.timestamp };
-          renderOutput(entry.result, entry.agent);
-          historyPanel.classList.add('hidden');
-        }
-      });
+    list.querySelectorAll('.history-item').forEach(btn => {
+      btn.addEventListener('click', () => openHistoryItem(btn.dataset.id, btn.dataset.agent));
     });
   }
 
-  function clearHistory() {
-    state.history = [];
-    localStorage.removeItem('ba_history');
-    state.stats = { req: 0, tickets: 0, meetings: 0, actions: 0, gaps: 0 };
-    localStorage.removeItem('ba_stats');
-    renderHistory();
-    updateStats();
-    toast('History cleared', 'info');
-  }
-
-  function updateStats(agent) {
-    if (agent === 'requirements') state.stats.req++;
-    else if (agent === 'jira') state.stats.tickets++;
-    else if (agent === 'meeting-prep') state.stats.meetings++;
-    else if (agent === 'action-items') state.stats.actions++;
-    else if (agent === 'gap-analysis') state.stats.gaps++;
-    localStorage.setItem('ba_stats', JSON.stringify(state.stats));
-    $('stat-req').textContent = state.stats.req;
-    $('stat-tickets').textContent = state.stats.tickets;
-    $('stat-meetings').textContent = state.stats.meetings;
-    $('stat-actions').textContent = state.stats.actions;
-  }
-
-  // ---- EXPORT ----
-  function exportOutput(format) {
-    if (!state.lastResult) { toast('No output available to export', 'error'); return; }
-    const r = state.lastResult;
-    const agent = state.lastAgent;
-    const ts = new Date().toISOString().replace(/[:.]/g, '-').substring(0, 19);
-
-    if (format === 'jira-csv') { exportJiraCsv(r); return; }
-
-    let content, filename, mime;
-    if (format === 'json') {
-      content = JSON.stringify(r, null, 2);
-      filename = `BA_${agent}_${ts}.json`;
-      mime = 'application/json';
-    } else if (format === 'md') {
-      content = outputContent.innerText;
-      filename = `BA_${agent}_${ts}.md`;
-      mime = 'text/markdown';
-    } else {
-      content = outputContent.innerText;
-      filename = `BA_${agent}_${ts}.txt`;
-      mime = 'text/plain';
+  async function openHistoryItem(id, agentKey) {
+    const localMatch = state.localHistory.find(x => String(x.id) === String(id));
+    if (localMatch && localMatch.json_result) {
+      resetProgress();
+      ['step-reading', 'step-detecting', 'step-drafting', 'step-formatting'].forEach(s => setProgressStep(s, 'done'));
+      renderResult(agentKey, localMatch.json_result);
+      closeHistoryDrawer();
+      $('workspace')?.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+      return;
     }
 
-    downloadFile(content, filename, mime);
-    toast(`Exported as ${format.toUpperCase()}`, 'success');
+    try {
+      const res = await fetch(`${API_BASE}/saved-files/${encodeURIComponent(id)}`, {
+        headers: getHeaders(false)
+      });
+      if (res.status === 401) return handleUnauthorized('Your session expired. Please sign in again.');
+      if (!res.ok) throw new Error('Could not open that saved document.');
+      const data = await res.json();
+      const parsed = typeof data.json_result === 'string' ? JSON.parse(data.json_result) : data.json_result;
+      resetProgress();
+      ['step-reading', 'step-detecting', 'step-drafting', 'step-formatting'].forEach(s => setProgressStep(s, 'done'));
+      renderResult(data.agent_key || agentKey, parsed);
+      closeHistoryDrawer();
+      $('workspace')?.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+    } catch (err) {
+      toast(err.message || 'Could not reopen saved document.', 'error');
+    }
   }
 
-  function exportJiraCsv(r) {
-    const headers = ['Issue Type', 'Summary', 'Description', 'User Story', 'Acceptance Criteria', 'Story Points', 'Labels', 'Dependencies', 'Definition of Done'];
-    const acStr = (r.acceptanceCriteria || []).map(a => `Given ${a.given || ''} When ${a.when || ''} Then ${a.then || ''}`).join(' | ');
-    const labelsStr = (r.labels || []).join(', ');
-    const depStr = (r.dependencies || []).join(', ');
-    const dodStr = (r.definitionOfDone || []).join(', ');
-
-    const row = [
-      'Story',
-      `"${(r.title || 'BA Generated Requirement').replace(/"/g, '""')}"`,
-      `"${(r.description || r.summary || '').replace(/"/g, '""')}"`,
-      `"${(r.userStory || '').replace(/"/g, '""')}"`,
-      `"${acStr.replace(/"/g, '""')}"`,
-      r.storyPoints?.points || 3,
-      `"${labelsStr.replace(/"/g, '""')}"`,
-      `"${depStr.replace(/"/g, '""')}"`,
-      `"${dodStr.replace(/"/g, '""')}"`
-    ];
-
-    const csvContent = headers.join(',') + '\n' + row.join(',');
-    const ts = new Date().toISOString().replace(/[:.]/g, '-').substring(0, 19);
-    downloadFile(csvContent, `JIRA_Import_${ts}.csv`, 'text/csv');
-    toast('JIRA Import CSV downloaded', 'success');
+  function openHistoryDrawer() {
+    $('history-drawer')?.classList.remove('hidden');
+    refreshHistory();
+    $('history-search')?.focus();
   }
 
-  function exportAll() {
-    if (state.history.length === 0) { toast('No sessions to export', 'error'); return; }
-    const content = JSON.stringify(state.history, null, 2);
-    const ts = new Date().toISOString().replace(/[:.]/g, '-').substring(0, 19);
-    downloadFile(content, `BA_CommandCenter_AllSessions_${ts}.json`, 'application/json');
-    toast('Exported all sessions to JSON bundle', 'success');
+  function closeHistoryDrawer() {
+    $('history-drawer')?.classList.add('hidden');
   }
 
-  function downloadFile(content, filename, mime) {
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = filename;
-    document.body.appendChild(a); a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+  async function openRtmModal() {
+    $('rtm-modal')?.classList.remove('hidden');
+    const tbody = $('rtm-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = '<tr><td colspan="7">Loading traceability matrix…</td></tr>';
+    try {
+      const res = await fetch(`${API_BASE}/rtm`, { headers: getHeaders(false) });
+      if (res.status === 401) {
+        $('rtm-modal')?.classList.add('hidden');
+        return handleUnauthorized('Your session expired. Please sign in again.');
+      }
+      const rows = await res.json();
+      if (!Array.isArray(rows) || rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7">No traceability entries yet. Run Requirements Clarifier to populate the matrix.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(r => `
+        <tr>
+          <td><strong>${esc(r.reqId)}</strong></td>
+          <td>${esc(r.userStory)}</td>
+          <td><span class="tag">${esc(r.priority)}</span></td>
+          <td>${esc(r.jiraTicket)}</td>
+          <td>${(r.testCases || []).map(t => `<span class="tag tag--neutral">${esc(t)}</span>`).join('')}</td>
+          <td>${[...(r.risks || []), ...(r.decisions || [])].map(x => `<span class="tag tag--neutral">${esc(x)}</span>`).join('')}</td>
+          <td>${esc(r.status)}</td>
+        </tr>`).join('');
+    } catch {
+      tbody.innerHTML = '<tr><td colspan="7">Could not load traceability matrix right now.</td></tr>';
+    }
   }
 
-  // ---- UI HELPERS ----
-  function showProcessing() {
-    inputZone.classList.add('hidden');
-    outputZone.classList.add('hidden');
-    processingOverlay.classList.remove('hidden');
-    ['step-detect', 'step-route', 'step-process', 'step-render'].forEach(s => { $(s).className = 'step'; });
-    setStep('step-detect', 'active');
+  function initWorkspace() {
+    populateTypeDropdown();
+
+    const mainInput = $('main-input');
+    const dropzone = $('notes-dropzone');
+    const fileInput = $('file-upload');
+    const typeSelect = $('doc-type-select');
+
+    mainInput?.addEventListener('input', () => {
+      updateWordCount();
+      scheduleDetectPreview();
+    });
+
+    mainInput?.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        generateDocument();
+      }
+    });
+
+    fileInput?.addEventListener('change', e => {
+      const file = e.target.files && e.target.files[0];
+      if (file) uploadSelectedFile(file);
+      e.target.value = '';
+    });
+
+    if (dropzone) {
+      ['dragenter', 'dragover'].forEach(evt => {
+        dropzone.addEventListener(evt, e => {
+          e.preventDefault();
+          dropzone.classList.add('is-dragover');
+        });
+      });
+      ['dragleave', 'drop'].forEach(evt => {
+        dropzone.addEventListener(evt, e => {
+          e.preventDefault();
+          dropzone.classList.remove('is-dragover');
+        });
+      });
+      dropzone.addEventListener('drop', e => {
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file) uploadSelectedFile(file);
+      });
+    }
+
+    $('btn-remove-file')?.addEventListener('click', () => {
+      state.attachedFile = null;
+      $('file-chip')?.classList.add('hidden');
+      $('file-chip-name').textContent = '';
+    });
+
+    $('btn-try-example')?.addEventListener('click', () => {
+      if (!mainInput) return;
+      mainInput.value = SAMPLE_CLIENT_CALL;
+      updateWordCount();
+      state.selectedType = 'auto';
+      if (typeSelect) typeSelect.value = 'auto';
+      runAutoDetectPreview();
+    });
+
+    $('btn-clear-notes')?.addEventListener('click', () => {
+      if (mainInput) mainInput.value = '';
+      if ($('secondary-input')) $('secondary-input').value = '';
+      if ($('meeting-topic')) $('meeting-topic').value = '';
+      if ($('meeting-attendees')) $('meeting-attendees').value = '';
+      state.attachedFile = null;
+      state.detectedType = null;
+      $('file-chip')?.classList.add('hidden');
+      updateWordCount();
+      setDetectPill('idle', 'Auto-Detect ready');
+      updateConditionalFields();
+    });
+
+    typeSelect?.addEventListener('change', e => {
+      state.selectedType = e.target.value;
+      if (state.selectedType === 'auto') {
+        setDetectPill('idle', state.detectedType ? `Detected: ${AGENT_CONFIGS[state.detectedType].name}` : 'Auto-Detect ready');
+        scheduleDetectPreview();
+      } else {
+        setDetectPill('manual', `Selected: ${AGENT_CONFIGS[state.selectedType].name}`);
+      }
+      updateConditionalFields();
+    });
+
+    $('btn-generate')?.addEventListener('click', generateDocument);
+    $('btn-retry')?.addEventListener('click', generateDocument);
+
+    // Export actions
+    $('btn-copy-jira')?.addEventListener('click', () => {
+      if (state.lastResult) copyFormatted(resultToJira(state.lastAgent, state.lastResult), 'for JIRA');
+    });
+    $('btn-copy-confluence')?.addEventListener('click', () => {
+      if (state.lastResult) copyFormatted(resultToConfluence(state.lastAgent, state.lastResult), 'for Confluence');
+    });
+    $('btn-copy-email')?.addEventListener('click', () => {
+      if (state.lastResult) copyFormatted(resultToEmail(state.lastAgent, state.lastResult), 'as email');
+    });
+    $('btn-download-md')?.addEventListener('click', () => {
+      if (!state.lastResult) return;
+      const md = resultToMarkdown(state.lastAgent, state.lastResult);
+      const blob = new Blob([md], { type: 'text/markdown' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `BA_${state.lastAgent}_${new Date().toISOString().slice(0, 10)}.md`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toast('Downloaded Markdown file', 'success');
+    });
+
+    // History & RTM modals
+    $('nav-history')?.addEventListener('click', openHistoryDrawer);
+    $('btn-open-history')?.addEventListener('click', openHistoryDrawer);
+    $('btn-close-history')?.addEventListener('click', closeHistoryDrawer);
+    $('history-drawer')?.addEventListener('click', e => {
+      if (e.target === $('history-drawer')) closeHistoryDrawer();
+    });
+    $('history-search')?.addEventListener('input', e => renderHistoryList(e.target.value));
+
+    $('btn-open-rtm')?.addEventListener('click', openRtmModal);
+    $('btn-close-rtm')?.addEventListener('click', () => $('rtm-modal')?.classList.add('hidden'));
+    $('rtm-modal')?.addEventListener('click', e => {
+      if (e.target === $('rtm-modal')) $('rtm-modal')?.classList.add('hidden');
+    });
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        closeHistoryDrawer();
+        $('rtm-modal')?.classList.add('hidden');
+      }
+    });
   }
 
-  function hideProcessing() { processingOverlay.classList.add('hidden'); }
-  function showSkeleton() { skeletonZone.classList.remove('hidden'); }
-  function hideSkeleton() { skeletonZone.classList.add('hidden'); }
-  function setStep(id, status) {
-    const el = $(id);
-    if (!el) return;
-    el.classList.remove('active', 'done');
-    if (status) el.classList.add(status);
-  }
-
-  function toast(msg, type = 'info') {
+  // =========================================================================
+  // 7. UTILITIES
+  // =========================================================================
+  function toast(message, kind = 'info') {
     const container = $('toast-container');
     if (!container) return;
-    const t = document.createElement('div');
-    t.className = `toast toast-${type}`;
-    t.textContent = msg;
-    container.appendChild(t);
-    setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, 3000);
+    const item = document.createElement('div');
+    item.className = `toast ${kind === 'success' ? 'toast--success' : kind === 'error' ? 'toast--error' : ''}`;
+    item.textContent = message;
+    container.appendChild(item);
+    setTimeout(() => {
+      item.style.opacity = '0';
+      item.style.transition = 'opacity 0.25s ease';
+      setTimeout(() => item.remove(), 260);
+    }, 3200);
   }
 
   function esc(str) {
-    if (!str) return '';
+    if (str === null || str === undefined) return '';
     const div = document.createElement('div');
-    div.textContent = str;
+    div.textContent = String(str);
     return div.innerHTML;
   }
 
-  // ---- BOOT ----
-  init();
+  // =========================================================================
+  // BOOT
+  // =========================================================================
+  initTheme();
+  heroController.init();
+  initAuth();
+  initWorkspace();
+  verifySession();
+  checkHealth();
 })();
