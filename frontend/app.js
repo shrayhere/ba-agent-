@@ -1433,10 +1433,47 @@
     return div.innerHTML;
   }
 
+  function initMobileMenu() {
+    const toggle = $('nav-menu-toggle');
+    const links = $('nav-links');
+    if (!toggle || !links) return;
+
+    const closeMenu = () => {
+      links.classList.remove('is-open');
+      toggle.setAttribute('aria-expanded', 'false');
+    };
+
+    toggle.addEventListener('click', e => {
+      e.stopPropagation();
+      const willOpen = !links.classList.contains('is-open');
+      links.classList.toggle('is-open', willOpen);
+      toggle.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+
+    links.querySelectorAll('button').forEach(btn => {
+      btn.addEventListener('click', closeMenu);
+    });
+
+    document.addEventListener('click', e => {
+      if (!links.contains(e.target) && e.target !== toggle) {
+        closeMenu();
+      }
+    });
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') closeMenu();
+    });
+
+    window.addEventListener('resize', () => {
+      if (window.innerWidth >= 640) closeMenu();
+    }, { passive: true });
+  }
+
   // =========================================================================
   // BOOT
   // =========================================================================
   initTheme();
+  initMobileMenu();
   heroController.init();
   initAuth();
   initWorkspace();
