@@ -199,6 +199,10 @@ a {
   flex-wrap: wrap;
 }
 
+.site-nav .nav-menu-toggle {
+  display: none;
+}
+
 /* ========== PILL BUTTONS ========== */
 .pill-btn {
   display: inline-flex;
@@ -1457,6 +1461,49 @@ a {
 
   .progress-steps {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 639px) {
+  .site-nav {
+    position: relative;
+    padding: 8px 10px 8px 14px;
+    border-radius: var(--radius-pill);
+  }
+
+  .site-nav .nav-menu-toggle {
+    display: inline-flex;
+    padding: 8px 10px;
+  }
+
+  .nav-links {
+    display: none;
+  }
+
+  .nav-links.is-open {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    position: absolute;
+    top: calc(100% + 10px);
+    right: 0;
+    min-width: 210px;
+    padding: 10px;
+    background: var(--surface-strong);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
+    z-index: 95;
+  }
+
+  .nav-links.is-open .pill-btn {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .hero {
+    padding-top: 104px;
   }
 }
 
