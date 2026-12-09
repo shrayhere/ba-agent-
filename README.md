@@ -61,3 +61,9 @@ Then run `uvicorn ai_agent.main:app --reload` and open http://localhost:8000. Wi
 - Push tickets straight to JIRA instead of copying them
 
 Made by **Shaurya Gupta** · [LinkedIn](https://linkedin.com/in/shaurya-gupta-26533b397)
+
+## Customising the hero
+
+- **Swap the hand images:** replace `frontend/assets/hand-human.png` and `frontend/assets/hand-robot.png` with transparent PNG or WebP images (matching the `width`/`height` attributes on `#img-hand-human` and `#img-hand-robot` in `frontend/index.html`, and adjusting `.tip-marker--human` / `.tip-marker--robot` in `frontend/styles.css` if the fingertip position changes).
+- **Change timings:** update the timing CSS variables at the top of `frontend/styles.css` (`--t-entrance`, `--t-float`, `--t-robot-offset`, `--t-blob`, `--t-spark-delay`) and `HERO_CONFIG` in `frontend/app.js` (`entranceMs`, `sparkStartMs`).
+- **Change the accent colour:** update `--accent`, `--accent-hover`, `--accent-soft`, and `--accent-glow` in `:root` (light) and `[data-theme="spotlight"]` (dark) in `frontend/styles.css`, plus `getAccentRgb()` in `frontend/app.js` for the spark canvas.
